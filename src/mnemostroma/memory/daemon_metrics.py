@@ -67,10 +67,8 @@ class PulseWriter:
         except Exception:
             pass
 
-        try:
-            budget_mb = float(self.ctx.config.resources.ram_budget_mb)
-        except Exception:
-            budget_mb = 631.0
+        # RAM budget from config (источник правды — ResourcesConfig.ram_budget_mb)
+        budget_mb = float(self.ctx.config.resources.ram_budget_mb)
         ram_pct = round(ram_mb / budget_mb * 100, 1) if budget_mb > 0 else 0.0
 
         urgency_active = 0

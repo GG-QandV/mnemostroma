@@ -13,6 +13,8 @@ from pathlib import Path
 
 import psutil
 
+from mnemostroma.core.proc_match import is_daemon_cmdline, iter_daemon_processes
+
 logger = logging.getLogger("mnemostroma")
 
 _MNEMO_DIR = Path.home() / ".mnemostroma"
@@ -98,17 +100,21 @@ def _is_process_alive(pid: int | None) -> bool:
         # AccessDenied на Windows = процесс ЖИВОЙ, просто нет прав читать
         return True
 
+def _is_daemon_cmdline(cmd: list[str]) -> bool:
+    """True only for the argv of a real daemon process — see core.proc_match.
+
+    Kept as a thin alias so existing imports/tests keep working.
+    """
+    return is_daemon_cmdline(cmd)
+
 def _ensure_pid_file(pid_dir: Path = _MNEMO_DIR) -> None:
     """Restore daemon.pid if process is alive but file is missing."""
     pid_path = pid_dir / "daemon.pid"
     if not pid_path.exists():
-        for proc in psutil.process_iter(['pid', 'cmdline']):
+        for proc in iter_daemon_processes(skip_pids={os.getpid()}):
             try:
-                cmd = proc.info.get('cmdline') or []
-                cmdline = " ".join(cmd)
-                if "conductor" in cmdline.lower() or ("mnemostroma" in cmdline and "run" in cmdline):
-                    pid_path.write_text(str(proc.pid), encoding="utf-8")
-                    break
+                pid_path.write_text(str(proc.pid), encoding="utf-8")
+                break
             except (psutil.AccessDenied, psutil.NoSuchProcess, Exception):
                 continue
 
@@ -175,17 +181,14 @@ def _is_active_socket(pid: int) -> bool:
     return False
 
 def _find_mnemo_processes(pattern: str = "mnemostroma") -> list[psutil.Process]:
-    """Find all processes that look like mnemostroma daemon."""
-    found = []
-    for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
-        try:
-            cmd = proc.info.get('cmdline') or []
-            # Look for 'python -m mnemostroma run' or 'mnemostroma run'
-            if any(pattern in s for s in cmd) and "run" in cmd:
-                found.append(proc)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    return found
+    """Find all processes that look like mnemostroma daemon.
+
+    The `pattern` argument is ignored — kept for call compatibility. Matching
+    goes through core.proc_match.is_daemon_cmdline (argv tokens, not substrings),
+    because the previous joined-substring match returned unrelated processes and
+    callers (daemon startup dedup, `cleanup`, `on`) then **kill** what they find.
+    """
+    return iter_daemon_processes()
 
 # ---------------------------------------------------------------------------
 # Daemon logic (refactored to core/)
@@ -333,8 +336,31 @@ def _ensure_manifest(force: bool = False) -> Path:
     import shutil
     manifest_path = _MNEMO_DIR / "models_manifest.json"
     pkg_manifest = Path(__file__).parent.parent / "models_manifest.json"
-    if (not manifest_path.exists() or force) and pkg_manifest.exists():
+    if not pkg_manifest.exists():
+        return manifest_path
+
+    if not manifest_path.exists() or force:
+        _MNEMO_DIR.mkdir(parents=True, exist_ok=True)
         shutil.copy(pkg_manifest, manifest_path)
+        return manifest_path
+
+    # The daemon reads the manifest from ~/.mnemostroma, not from the package
+    # (config.py:462). Without this, upgrading the package left the old manifest in
+    # place and the daemon kept loading the previous models — code new, behaviour old,
+    # and nothing said so. A version bump means the package's copy wins.
+    try:
+        local_version = json.loads(manifest_path.read_text(encoding="utf-8")).get("version")
+        pkg_version = json.loads(pkg_manifest.read_text(encoding="utf-8")).get("version")
+    except Exception as e:
+        print(f"WARNING: cannot compare manifest versions: {e}")
+        return manifest_path
+
+    if local_version != pkg_version:
+        backup = manifest_path.with_suffix(f".json.{local_version or 'unknown'}.bak")
+        shutil.copy(manifest_path, backup)
+        shutil.copy(pkg_manifest, manifest_path)
+        print(f"Manifest updated: {local_version} -> {pkg_version} (old copy: {backup.name})")
+        print("Run 'mnemostroma install-models' to fetch what the new manifest needs.")
     return manifest_path
 
 def _check_hf_token() -> bool:
@@ -707,6 +733,12 @@ def _cmd_cleanup(args: list) -> bool:
 
 def _cmd_on() -> None:
     import subprocess
+
+    # Checked here, not only inside the daemon: a background process that dies on a
+    # missing model file leaves the user looking at "started" and a silent log.
+    _check_environment_ready(
+        _CONFIG_PATH, _ensure_manifest(), _MNEMO_DIR / "models"
+    )
     
     # Step 1: Automated cleanup
     # We want to know if processes were killed even in "silent" mode
@@ -1317,6 +1349,9 @@ def dispatch(args_namespace: argparse.Namespace) -> None:
     elif command == "off": _cmd_off()
     elif command == "status": _print_status()
     elif command == "run":
+        _check_environment_ready(
+            _CONFIG_PATH, _ensure_manifest(), _MNEMO_DIR / "models"
+        )
         try:
             asyncio.run(_run_daemon())
         except KeyboardInterrupt:

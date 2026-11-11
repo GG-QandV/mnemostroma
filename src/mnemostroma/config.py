@@ -27,6 +27,7 @@ class ResourcesConfig:
     onnx_inter_threads: int = 2
     onnx_intra_threads: int = 2
     hydration_session_limit: int = 500
+    ram_budget_mb: float = 750.0
 
 @dataclass(frozen=True)
 class ScoreConfig:

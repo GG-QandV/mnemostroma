@@ -17,6 +17,7 @@ import logging
 import os
 
 import uvicorn
+from mnemostroma.core.log_filters import quiet_uvicorn_shutdown
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
@@ -122,6 +123,7 @@ async def run(
     host: str = "127.0.0.1",
 ) -> None:
     embedded = conductor is not None
+    quiet_uvicorn_shutdown()
     config = uvicorn.Config(
         make_http_read_app(),
         host=host,

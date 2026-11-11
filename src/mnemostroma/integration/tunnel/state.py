@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -41,11 +43,11 @@ _BASE = _get_base()
 _URL_FILE = _BASE / "tunnel_url"
 _PID_FILE = _BASE / "serveo_tunnel.pid"
 
-_TUNNEL_PROCESS_NAMES: frozenset[str] = frozenset({
+_CLOUDFLARED_PROCESS_NAMES: frozenset[str] = frozenset({
     "cloudflared",
     "cloudflared.exe",
-    "ssh",       # serveo SSH tunnel
 })
+_CLOUDFLARED_PID_NAME = "cloudflared.pid"
 
 
 class TunnelState(str, Enum):
@@ -160,62 +162,162 @@ def force_kill_tunnel() -> bool:
     return True
 
 
-# ─── Orphan hunt by process name ───────────────────────────────────────────────
+# ─── Orphan hunt: ТОЛЬКО свои процессы ─────────────────────────────────────────
 
-def _is_tunnel_process(name: str, cmdline: str) -> bool:
-    """Проверяет, является ли процесс туннельным/адаптерным."""
-    name_lower = name.lower()
-    if name_lower in _TUNNEL_PROCESS_NAMES:
+def _own_cloudflared_exe() -> Path:
+    """Путь к cloudflared, который скачивает и запускает сама Mnemostroma."""
+    return (_BASE / "bin" / "cloudflared").resolve()
+
+
+def cloudflared_pid_file() -> Path:
+    """PID-файл нашего cloudflared (quick tunnel)."""
+    return _BASE / _CLOUDFLARED_PID_NAME
+
+
+def save_cloudflared_pid(pid: int | None) -> None:
+    """Сохраняет/удаляет PID нашего cloudflared для точного kill без «охоты»."""
+    path = cloudflared_pid_file()
+    try:
+        if pid is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(str(pid), encoding="utf-8")
+    except OSError as e:
+        logger.warning("save_cloudflared_pid error: %s", e)
+
+
+def _read_pid_file(path: Path) -> int | None:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _pid_cgroup(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def _is_own_tunnel_process(name: str, cmdline: str, exe: str | None, pid: int) -> bool:
+    """
+    True только для туннельных процессов, которыми владеет Mnemostroma.
+
+    Сравнение по одному имени процесса (`cloudflared`, `ssh`) удалено: оно
+    убивало чужие туннели (cloudflared-ksg-gw.service ACP-A2A шлюза, системный
+    cloudflared.service). Владение определяется по пути бинаря, cgroup или
+    cmdline, а имя/роль — только как предварительный фильтр.
+    """
+    name_lower = (name or "").lower()
+    exe_path = (exe or "").lower()
+
+    is_cloudflared = (
+        name_lower in _CLOUDFLARED_PROCESS_NAMES
+        or (exe_path and os.path.basename(exe_path) in _CLOUDFLARED_PROCESS_NAMES)
+    )
+    is_adapter = "mcp_oauth_adapter" in cmdline or "mcpoauthadapter" in cmdline
+    base_lower = str(_BASE).lower()
+    is_own_serveo_ssh = name_lower == "ssh" and base_lower in cmdline
+
+    if not (is_cloudflared or is_adapter or is_own_serveo_ssh):
+        return False
+
+    # OAuth-адаптер — всегда наш модуль
+    if is_adapter:
         return True
-    # Python модули
-    if "mcp_oauth_adapter" in cmdline or "mcpoauthadapter" in cmdline:
+    # наш бинарь ~/.mnemostroma/bin/cloudflared
+    if exe_path:
+        try:
+            if Path(exe_path).resolve() == _own_cloudflared_exe():
+                return True
+        except OSError:
+            pass
+    # cmdline ссылается на каталог Mnemostroma (~/.mnemostroma/...)
+    if base_lower and base_lower in cmdline:
         return True
-    # cloudflared запущенный через mnemostroma
-    if "cloudflared" in cmdline and ("mnemostroma" in cmdline or "tunnel" in cmdline):
-        return True
-    # tunnel manager foreground процесс
-    if "tunnel" in cmdline and "start" in cmdline and "--foreground" in cmdline:
-        return True
-    return False
+    # страховка: процесс в cgroup Mnemostroma
+    return "mnemostroma" in _pid_cgroup(pid).lower()
 
 
 def kill_orphan_tunnel_processes() -> list[int]:
     """
-    Убивает ВСЕ процессы cloudflared/ssh/mcp_oauth_adapter по имени,
-    независимо от PID-файла. Требует psutil.
-    Возвращает список убитых PID.
+    Убивает только СВОИ осиротевшие туннельные процессы: cloudflared из
+    ~/.mnemostroma, mcp_oauth_adapter и serveo-ssh, запущенные Mnemostroma.
+
+    Чужие туннели (системный cloudflared.service, cloudflared-ksg-gw.service
+    ACP-A2A шлюза и любой cloudflared вне ~/.mnemostroma) не затрагиваются.
+    Требует psutil.
     """
     if not _import_psutil():
         logger.warning("psutil not available, skipping orphan hunt")
         return []
 
+    own_adapter_pid = _read_pid_file(_PID_FILE)
     killed: list[int] = []
-    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+    for proc in psutil.process_iter(["pid", "name", "cmdline", "exe"]):
         try:
-            name = (proc.info.get("name") or "").lower()
+            if proc.pid == os.getpid() or proc.pid == own_adapter_pid:
+                continue
             cmdline = " ".join(proc.info.get("cmdline") or []).lower()
-            if _is_tunnel_process(name, cmdline):
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except psutil.TimeoutExpired:
-                    proc.kill()
-                killed.append(proc.pid)
+            if not _is_own_tunnel_process(
+                proc.info.get("name") or "",
+                cmdline,
+                proc.info.get("exe"),
+                proc.pid,
+            ):
+                continue
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except psutil.TimeoutExpired:
+                proc.kill()
+            killed.append(proc.pid)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
 
-    # Windows fallback: taskkill по имени
-    if sys.platform == "win32":
-        for exe in ("cloudflared.exe",):
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/IM", exe],
-                    capture_output=True, timeout=5
-                )
-            except Exception:
-                pass
-
     _cleanup_stale_files()
+    return killed
+
+
+def kill_own_cloudflared() -> bool:
+    """
+    Точечно останавливает НАШ cloudflared по PID из cloudflared.pid.
+    Никакого поиска по имени — чужие туннели не затрагиваются.
+    """
+    pid_file = cloudflared_pid_file()
+    pid = _read_pid_file(pid_file)
+    if pid is None:
+        return False
+
+    killed = False
+    if _PSUTIL:
+        try:
+            proc = psutil.Process(pid)
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except psutil.TimeoutExpired:
+                proc.kill()
+            killed = True
+        except psutil.NoSuchProcess:
+            killed = False
+        except psutil.AccessDenied:
+            logger.warning("kill_own_cloudflared: access denied pid=%s", pid)
+    else:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            time.sleep(2)
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+            killed = True
+        except ProcessLookupError:
+            killed = False
+        except OSError as e:
+            logger.warning("kill_own_cloudflared error: %s", e)
+
+    with contextlib.suppress(OSError):
+        pid_file.unlink(missing_ok=True)
     return killed
 
 

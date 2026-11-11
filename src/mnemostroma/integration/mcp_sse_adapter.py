@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import uvicorn
+from mnemostroma.core.log_filters import quiet_uvicorn_shutdown
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -229,11 +230,13 @@ async def run(
 
     import contextlib
 
+    quiet_uvicorn_shutdown()
     mcp_config = uvicorn.Config(
         make_mcp_app(conductor=conductor),
         host=mcp_host,
         port=port,
         log_level="warning" if embedded else "info",
+        timeout_graceful_shutdown=3,
     )
     mcp_config.install_signal_handlers = signal_handlers
 
@@ -242,6 +245,7 @@ async def run(
         host="127.0.0.1",
         port=port_ext or 8766,
         log_level="warning" if embedded else "info",
+        timeout_graceful_shutdown=3,
     )
     obs_config.install_signal_handlers = signal_handlers
 

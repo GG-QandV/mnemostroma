@@ -81,18 +81,44 @@ async def _sse_healthy(timeout: int = 2) -> bool:
         return False
 
 
-async def _proxy_healthy(timeout: int) -> bool:
-    """TCP connect check — no httpx needed."""
+async def _proxy_healthy(timeout: int, port: int = 8767) -> bool:
+    """HTTPS GET /health — 200 и {"status":"ok"}.
+
+    TCP-connect недостаточно: слушающий сокет переживает зависшее приложение
+    и даёт ложное «proxy checks ok».
+    """
+    import ssl as _ssl
+
+    ctx = _ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = _ssl.CERT_NONE
+    writer = None
     try:
-        _, writer = await asyncio.wait_for(
-            asyncio.open_connection("127.0.0.1", 8767),
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection("127.0.0.1", port, ssl=ctx),
             timeout=timeout,
         )
-        writer.close()
-        await writer.wait_closed()
-        return True
-    except Exception:
+        writer.write(
+            b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        )
+        await writer.drain()
+        raw = await asyncio.wait_for(reader.read(4096), timeout=timeout)
+        head, _, body = raw.decode("utf-8", "replace").partition("\r\n\r\n")
+        status_line = head.split("\r\n")[0]
+        if " 200 " not in status_line:
+            logger.warning("proxy /health status: %s", status_line)
+            return False
+        return '"status":"ok"' in body.replace(" ", "")
+    except Exception as e:
+        logger.warning("proxy /health failed: %r", e)
         return False
+    finally:
+        if writer is not None:
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
 
 
 def _kill(pid_file: Path, sig: signal.Signals = signal.SIGKILL) -> None:
@@ -123,21 +149,15 @@ def _kill_all_daemon_instances(known_pid: int | None = None) -> int:
 
     Returns count of killed processes.
     """
-    import subprocess
     try:
-        result = subprocess.run(
-            ["pgrep", "-f", r"python.*-m mnemostroma run"],
-            capture_output=True, text=True,
-        )
+        # Was `pgrep -f "python.*-m mnemostroma run"`, which is matched against
+        # the *whole* command line: any other process whose text mentions that
+        # string (a shell, a grep, an editor) was returned here and SIGKILLed.
+        # Match on argv tokens instead — see core.proc_match.
+        from mnemostroma.core.proc_match import iter_daemon_processes
+
         my_pid = os.getpid()
-        pids = []
-        for pid_str in result.stdout.strip().splitlines():
-            try:
-                pid = int(pid_str)
-                if pid != my_pid:
-                    pids.append(pid)
-            except ValueError:
-                pass
+        pids = [p.pid for p in iter_daemon_processes(skip_pids={my_pid})]
 
         if not pids:
             return 0

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import uvicorn
+from mnemostroma.core.log_filters import quiet_uvicorn_shutdown
 from mcp.server import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.types import TextContent, Tool
@@ -227,6 +228,7 @@ async def run(
     embedded = conductor is not None
     mcp_host = host if embedded else "0.0.0.0"
 
+    quiet_uvicorn_shutdown()
     mcp_config = uvicorn.Config(
         make_mcp_app(conductor=conductor),
         host=mcp_host,

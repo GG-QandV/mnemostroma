@@ -30,6 +30,7 @@ from mnemostroma.integration.tunnel.state import (
     get_tunnel_token,
     get_tunnel_url,
     kill_orphan_tunnel_processes,
+    kill_own_cloudflared,
     read_snapshot,
 )
 from mnemostroma.integration.tunnel.ui_meta import get_meta
@@ -42,6 +43,9 @@ _ADAPTER_READY_TIMEOUT = 8.0
 _ADAPTER_POLL_INTERVAL = 0.5
 
 
+_children: list[subprocess.Popen] = []
+
+
 def _copy(text: str) -> None:
     try:
         QApplication.clipboard().setText(text)
@@ -49,7 +53,13 @@ def _copy(text: str) -> None:
         logger.warning("clipboard copy failed: %s", e)
 
 
+def _reap_children() -> None:
+    """Убрать завершившихся детей, иначе они остаются зомби (Popen без wait)."""
+    _children[:] = [p for p in _children if p.poll() is None]
+
+
 def _run_headless(cmd: list[str]) -> None:
+    _reap_children()
     kwargs: dict = {
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
@@ -62,7 +72,7 @@ def _run_headless(cmd: list[str]) -> None:
     else:
         kwargs["start_new_session"] = True
     try:
-        subprocess.Popen(cmd, **kwargs)
+        _children.append(subprocess.Popen(cmd, **kwargs))
     except Exception as e:
         logger.error("Failed to run headless cmd %s: %s", cmd, e)
 
@@ -240,6 +250,7 @@ class DaemonTrayApp(QApplication):
 
     def _check_status(self):
         """Poll database and update icon."""
+        _reap_children()
         status = _detect_status(self.db_path)
         if status != self.current_status:
             self.current_status = status
@@ -281,7 +292,7 @@ class DaemonTrayApp(QApplication):
             ]
             for term_cmd in terminals:
                 try:
-                    subprocess.Popen(term_cmd)
+                    _children.append(subprocess.Popen(term_cmd))
                     return
                 except FileNotFoundError:
                     continue
@@ -437,13 +448,18 @@ class DaemonTrayApp(QApplication):
         _run_headless(cmd)
 
     def _on_tunnel_restart(self) -> None:
-        """Force kill → orphan hunt → освободить порт → пауза → start."""
+        """Kill own adapter + own cloudflared → освободить порт → пауза → start.
+
+        Никакой «охоты» по имени процесса: чужие туннели (системный
+        cloudflared.service, cloudflared-ksg-gw.service ACP-A2A шлюза)
+        не затрагиваются.
+        """
         def _do():
             from mnemostroma.integration.tunnel.resolve import (
                 resolve_mnemostroma_executable,
             )
             force_kill_tunnel()
-            kill_orphan_tunnel_processes()
+            kill_own_cloudflared()
             _kill_port_occupants(OAUTH_PORT)
             time.sleep(1.5)
             cmd = resolve_mnemostroma_executable() + ["tunnel", "start", "--background"]

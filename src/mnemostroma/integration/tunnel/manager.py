@@ -198,7 +198,14 @@ async def _supervise_adapter(
 
 
 def _external_cloudflared_active() -> bool:
-    """True если туннель уже поднят внешним cloudflared (systemd-сервис или чужой процесс)."""
+    """
+    True если named-туннель уже поднят снаружи: системный cloudflared.service
+    или наш cloudflared, оставшийся от прошлого запуска (cloudflared.pid).
+
+    Чужие cloudflared-туннели других сервисов (например ACP-A2A ksg-gw) сюда
+    НЕ относятся — раньше проверка «cloudflared есть в cmdline» ошибочно
+    считала их внешним туннелем Mnemostroma.
+    """
     try:
         result = subprocess.run(
             ["systemctl", "is-active", "--quiet", "cloudflared"],
@@ -208,14 +215,11 @@ def _external_cloudflared_active() -> bool:
             return True
     except FileNotFoundError:
         pass
-    import psutil
-    for proc in psutil.process_iter(["cmdline"]):
-        try:
-            if any("cloudflared" in (c or "") for c in proc.info.get("cmdline") or []):
-                return True
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    return False
+
+    from .state import _is_pid_alive, _read_pid_file, cloudflared_pid_file
+
+    pid = _read_pid_file(cloudflared_pid_file())
+    return pid is not None and _is_pid_alive(pid)
 
 
 async def _run_cloudflare(config: dict[str, Any]) -> None:
@@ -238,6 +242,8 @@ async def _run_cloudflare(config: dict[str, Any]) -> None:
         public_url = url
         print("✓")
         _save_tunnel_url(None, url)
+        from .state import save_cloudflared_pid
+        save_cloudflared_pid(tunnel_proc.pid)
 
     _save_tunnel_token(None, token)
 
@@ -262,6 +268,8 @@ async def _run_cloudflare(config: dict[str, Any]) -> None:
 
     print("\n  Stopping OAuth adapter...")
     _mark_state_pid(None)
+    from .state import save_cloudflared_pid
+    save_cloudflared_pid(None)
     try:
         adapter_proc.terminate()
         await asyncio.wait_for(adapter_proc.wait(), timeout=5)

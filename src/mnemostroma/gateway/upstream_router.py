@@ -26,6 +26,21 @@ class UpstreamDispatchError(Exception):
         super().__init__(message)
         self.status_code = status_code
 
+def _upstream_headers(upstream, request_id: str, conversation_id: str) -> dict[str, str]:
+    """Headers for one upstream call.
+
+    OpenCode Go requires `x-opencode-session`: without it the endpoint answers
+    400 MissingSessionID before it even looks at the key. We send the gateway's
+    conversation id, which is stable for a whole conversation, so prompt caching
+    on the upstream side still works.
+    """
+    token = _resolve_credential(upstream.credential_ref)
+    headers = {"Authorization": f"Bearer {token}"}
+    if "opencode.ai" in upstream.base_url:
+        headers["x-opencode-session"] = conversation_id or request_id
+    return headers
+
+
 def _resolve_credential(credential_ref: str) -> str:
     value = os.environ.get(credential_ref)
     if not value:
@@ -118,14 +133,14 @@ class UpstreamRouter:
     ) -> dict[str, Any]:
         upstream = request.upstream
         self._validate_host(upstream)
-        token = _resolve_credential(upstream.credential_ref)
         payload = self._build_payload(request, memory_text)
+        headers = _upstream_headers(upstream, request.request_id, request.conversation_id)
 
         try:
             resp = await self._client.post(
                 f"{upstream.base_url}/chat/completions",
                 json=payload,
-                headers={"Authorization": f"Bearer {token}"},
+                headers=headers,
                 timeout=upstream.first_byte_timeout_s,
             )
         except httpx.TimeoutException as e:
@@ -147,15 +162,15 @@ class UpstreamRouter:
     ) -> AsyncIterator[bytes]:
         upstream = request.upstream
         self._validate_host(upstream)
-        token = _resolve_credential(upstream.credential_ref)
         payload = self._build_payload(request, memory_text)
+        headers = _upstream_headers(upstream, request.request_id, request.conversation_id)
 
         try:
             async with self._client.stream(
                 "POST",
                 f"{upstream.base_url}/chat/completions",
                 json=payload,
-                headers={"Authorization": f"Bearer {token}"},
+                headers=headers,
                 timeout=upstream.idle_timeout_s,
             ) as resp:
                 if resp.status_code >= 400:

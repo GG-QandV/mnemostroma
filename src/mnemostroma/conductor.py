@@ -774,7 +774,7 @@ class Conductor:
         try:
             res = config.resources
             window = res.session_window_size
-            budget = getattr(res, 'ram_budget_mb', 650)
+            budget = res.ram_budget_mb
             
             # Heuristic: ~1.5 MB per hot session (embedding + overhead)
             max_rec = int(budget / 1.5)
