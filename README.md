@@ -502,7 +502,7 @@ Mnemostroma includes a lightweight, secure browser extension that allows you to 
 
 ### <img src="https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/src/extension/assets/lightning-thin.svg" width="20" height="20" align="center" /> Quick Extension Installation:
 
-For a detailed step-by-step guide with platform-specific instructions, see the dedicated [Browser Extension Installation Guide](./src/extension/docs/INSTALL.md#1-простая-установка-рекомендуется).
+For a detailed step-by-step guide with platform-specific instructions, see the dedicated [Browser Extension Installation Guide](./src/extension/docs/INSTALL.md#1-simple-installation-recommended).
 
 1. **Prepare Extension Files**:
    - **Simple Path (Recommended)**: Run `mnemostroma setup` (or use the Windows Clients Installer) to automatically extract the compiled extension to `~/.mnemostroma/extension`. **No Git or download required.**

@@ -1,150 +1,150 @@
-# Mnemostroma Browser Extension — Установка локально
+# Mnemostroma Browser Extension — Local Installation
 
-> Это руководство описывает установку расширения **без Chrome Web Store** —
-> напрямую из папки в режиме разработчика. Работает в Chrome, Chromium, Edge и Firefox.
+> This guide describes installing the extension **without the Chrome Web Store** —
+> directly from a folder in developer mode. Works in Chrome, Chromium, Edge and Firefox.
 
 ---
 
-## Содержание
+## Contents
 
-1. [Простая установка (Рекомендуется)](#1-простая-установка-рекомендуется)
-2. [Продвинутая установка (для разработчиков)](#2-продвинутая-установка-для-разработчиков)
-3. [Шаг 2 — Запустить демон Mnemostroma](#3-шаг-2--запустить-демон-mnemostroma)
-4. [Шаг 3 — Загрузить расширение в браузер](#4-шаг-3--загрузить-расширение-в-браузер)
+1. [Simple Installation (Recommended)](#1-simple-installation-recommended)
+2. [Advanced Installation (for Developers)](#2-advanced-installation-for-developers)
+3. [Step 2 — Start the Mnemostroma Daemon](#3-step-2--start-the-mnemostroma-daemon)
+4. [Step 3 — Load the Extension into the Browser](#4-step-3--load-the-extension-into-the-browser)
    - [Chrome / Chromium / Edge](#chrome--chromium--edge)
    - [Firefox](#firefox)
-5. [Шаг 4 — Проверить установку](#5-шаг-4--проверить-установку)
-6. [Обновление расширения](#6-обновление-расширения)
-7. [Устранение проблем](#7-устранение-проблем)
+5. [Step 4 — Verify the Installation](#5-step-4--verify-the-installation)
+6. [Updating the Extension](#6-updating-the-extension)
+7. [Troubleshooting](#7-troubleshooting)
 
 ---
 
-## 1. Простая установка (Рекомендуется)
+## 1. Simple Installation (Recommended)
 
-Если вы установили Mnemostroma через стандартный Python-пакет (`pip`/`pipx`) или с помощью установщика Windows (`mnemostroma-clients-setup.exe`), файлы расширения **уже находятся на вашем компьютере**! Вам не нужно клонировать репозиторий Git или скачивать ZIP-архивы.
+If you installed Mnemostroma via the standard Python package (`pip`/`pipx`) or with the Windows installer (`mnemostroma-clients-setup.exe`), the extension files are **already on your computer**! You do not need to clone the Git repository or download ZIP archives.
 
-При первом запуске команды `mnemostroma setup` или установщика Windows готовая к работе скомпилированная сборка расширения автоматически распаковывается в вашу домашнюю директорию:
-* **Linux / macOS**: `~/.mnemostroma/extension` (или `/home/<имя>/.mnemostroma/extension`)
-* **Windows**: `%USERPROFILE%\.mnemostroma\extension` (или `C:\Users\<Имя>\.mnemostroma\extension`)
+On the first run of the `mnemostroma setup` command or the Windows installer, the ready-to-use compiled extension build is automatically unpacked into your home directory:
+* **Linux / macOS**: `~/.mnemostroma/extension` (or `/home/<name>/.mnemostroma/extension`)
+* **Windows**: `%USERPROFILE%\.mnemostroma\extension` (or `C:\Users\<Name>\.mnemostroma\extension`)
 
-Вы можете сразу перейти к [Шагу 3 — Загрузить расширение в браузер](#4-шаг-3--загрузить-расширение-в-браузер) и указать эту папку.
+You can go straight to [Step 3 — Load the Extension into the Browser](#4-step-3--load-the-extension-into-the-browser) and point it to this folder.
 
 ---
 
-## 2. Продвинутая установка (для разработчиков)
+## 2. Advanced Installation (for Developers)
 
-Если вы хотите участвовать в разработке расширения, изменять его исходный код, собирать собственные дистрибутивы или запускать тесты Vitest:
+If you want to take part in developing the extension, modify its source code, build your own distributions or run Vitest tests:
 
-**Вариант A — клонировать репозиторий:**
+**Option A — clone the repository:**
 ```bash
 git clone https://github.com/GG-QandV/mnemostroma.git
 cd mnemostroma/src/extension
 ```
 
-**Вариант B — скачать ZIP:**
-1. Откройте [https://github.com/GG-QandV/mnemostroma](https://github.com/GG-QandV/mnemostroma)
-2. Нажмите **Code → Download ZIP**
-3. Распакуйте архив на диск
-4. Путь к расширению: папка `src/extension/` (в ней должен лежать файл `manifest.json`).
+**Option B — download the ZIP:**
+1. Open [https://github.com/GG-QandV/mnemostroma](https://github.com/GG-QandV/mnemostroma)
+2. Click **Code → Download ZIP**
+3. Unpack the archive to disk
+4. Extension path: the `src/extension/` folder (it must contain the `manifest.json` file).
 
-Перейдите к [Шагу 3 — Загрузить расширение в браузер](#4-шаг-3--загрузить-расширение-в-браузер) и укажите эту папку.
+Go to [Step 3 — Load the Extension into the Browser](#4-step-3--load-the-extension-into-the-browser) and point it to this folder.
 
 ---
 
-## 3. Шаг 2 — Запустить демон Mnemostroma
+## 3. Step 2 — Start the Mnemostroma Daemon
 
-Расширение отправляет перехваченные диалоги на ваш локальный демон. Без него иконка расширения будет красной.
+The extension sends intercepted conversations to your local daemon. Without it the extension icon will be red.
 
 ```bash
-# Проверить, что демон запущен и отвечает
+# Check that the daemon is running and responding
 curl http://127.0.0.1:8766/health
-# Ожидаемый ответ: {"status":"ok","mcpConfirmed":true}
+# Expected response: {"status":"ok","mcpConfirmed":true}
 ```
 
-Если демон не запущен — обратитесь к [основному руководству по установке](https://github.com/GG-QandV/mnemostroma#readme).
+If the daemon is not running — see the [main installation guide](https://github.com/GG-QandV/mnemostroma#readme).
 
 ---
 
-## 4. Шаг 3 — Загрузить расширение в браузер
+## 4. Step 3 — Load the Extension into the Browser
 
 ### Chrome / Chromium / Edge
 
-1. Откройте в адресной строке браузера:
+1. Open the browser address bar:
    - Chrome: `chrome://extensions/`
    - Edge: `edge://extensions/`
    - Chromium: `chromium://extensions/`
 
-2. Включите **"Режим разработчика"** (переключатель в правом верхнем углу).
+2. Enable **"Developer mode"** (the toggle in the top right corner).
 
-3. Нажмите кнопку **"Загрузить распакованное"** / **"Load unpacked"** (в левом верхнем углу).
+3. Click the **"Load unpacked"** button (in the top left corner).
 
-4. В открывшемся диалоге выбора папки укажите путь к расширению:
-   - **Для простой установки**: выберите папку `extension` внутри вашей домашней директории `.mnemostroma` (`~/.mnemostroma/extension` или `C:\Users\<Имя>\.mnemostroma\extension`).
-   - **Для продвинутой установки**: выберите папку `src/extension` вашего клонированного/распакованного репозитория.
+4. In the folder picker that opens, select the extension path:
+   - **For a simple installation**: select the `extension` folder inside your home `.mnemostroma` directory (`~/.mnemostroma/extension` or `C:\Users\<Name>\.mnemostroma\extension`).
+   - **For an advanced installation**: select the `src/extension` folder of your cloned/unpacked repository.
 
-5. Расширение появится в списке с иконкой Mnemostroma.
+5. The extension will appear in the list with the Mnemostroma icon.
 
-6. Закрепите иконку в тулбаре браузера: нажмите на иконку пазла (расширения) в панели инструментов → нажмите кнопку «закрепить» (булавка) напротив Mnemostroma.
+6. Pin the icon to the browser toolbar: click the puzzle icon (extensions) in the toolbar → click the "pin" button next to Mnemostroma.
 
 ---
 
 ### Firefox
 
-1. Откройте в адресной строке: `about:debugging`
+1. Open in the address bar: `about:debugging`
 
-2. Нажмите на вкладку **"This Firefox"** / **"Этот Firefox"** в левом меню.
+2. Click the **"This Firefox"** tab in the left menu.
 
-3. Нажмите кнопку **"Load Temporary Add-on…"** / **"Загрузить временное дополнение…"**
+3. Click the **"Load Temporary Add-on…"** button.
 
-4. Выберите файл **`manifest.json`** внутри папки расширения (либо из `~/.mnemostroma/extension/`, либо из `src/extension/`).
+4. Select the **`manifest.json`** file inside the extension folder (either from `~/.mnemostroma/extension/` or from `src/extension/`).
 
-5. Расширение успешно загрузится и появится в списке.
+5. The extension will load successfully and appear in the list.
 
-> **Важно для Firefox:** временное расширение удаляется при каждом перезапуске браузера.
-> Для постоянной установки без маркета используйте [Firefox Developer Edition](https://www.mozilla.org/firefox/developer/) или [Firefox ESR с подписанным XPI пакетом](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/).
-
----
-
-## 5. Шаг 4 — Проверить установку
-
-1. **Иконка на панели** — нажмите на иконку Mnemostroma в тулбаре браузера.
-2. **Статус подключения к демону:**
-   - 🟢 зелёный — демон успешно запущен и работает.
-   - 🟡 жёлтый — демон доступен, но глобальный захват диалогов приостановлен.
-   - 🔴 красный — демон недоступен (убедитесь, что служба запущена).
-3. **Проверить захват в реальном времени:**
-   - Откройте любой поддерживаемый чат (например, [claude.ai](https://claude.ai) или [chatgpt.com](https://chatgpt.com)).
-   - Начните диалог или отправьте сообщение.
-   - После ответа ИИ иконка должна подтвердить успешный захват зеленой индикацией.
+> **Important for Firefox:** a temporary extension is removed on every browser restart.
+> For a permanent installation without the store, use [Firefox Developer Edition](https://www.mozilla.org/firefox/developer/) or [Firefox ESR with a signed XPI package](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/).
 
 ---
 
-## 6. Обновление расширения
+## 5. Step 4 — Verify the Installation
 
-При обновлении Mnemostroma или изменении кода расширения:
+1. **Toolbar icon** — click the Mnemostroma icon in the browser toolbar.
+2. **Daemon connection status:**
+   - 🟢 green — the daemon is running and working.
+   - 🟡 yellow — the daemon is reachable, but global conversation capture is paused.
+   - 🔴 red — the daemon is unavailable (make sure the service is running).
+3. **Check real-time capture:**
+   - Open any supported chat (for example, [claude.ai](https://claude.ai) or [chatgpt.com](https://chatgpt.com)).
+   - Start a conversation or send a message.
+   - After the AI response the icon should confirm successful capture with a green indicator.
+
+---
+
+## 6. Updating the Extension
+
+When updating Mnemostroma or changing the extension code:
 
 **Chrome / Edge:**
-1. Откройте страницу `chrome://extensions/`
-2. Найдите блок Mnemostroma и нажмите на кнопку 🔄 (обновить) в правом нижнем углу карточки.
-   *(Или нажмите кнопку «Обновить» в верхней панели страницы, чтобы перезагрузить все распакованные расширения сразу).*
+1. Open the `chrome://extensions/` page
+2. Find the Mnemostroma block and click the 🔄 (reload) button in the bottom right corner of the card.
+   *(Or click the "Update" button in the top bar of the page to reload all unpacked extensions at once).*
 
-**Firefox:** 
-Перезагрузите временное расширение на странице `about:debugging` с помощью кнопки **"Reload"** / **"Перезапустить"**.
+**Firefox:**
+Reload the temporary extension on the `about:debugging` page with the **"Reload"** button.
 
 ---
 
-## 7. Устранение проблем
+## 7. Troubleshooting
 
-### Иконка расширения горит красным
-Локальный демон не запущен или порты заняты другим приложением.
-Выполните проверку в терминале:
+### Extension Icon Is Red
+The local daemon is not running or the ports are taken by another application.
+Run this check in a terminal:
 ```bash
 curl http://127.0.0.1:8766/health
 ```
-Если возвращается ошибка подключения — запустите демон командой `mnemostroma on`.
+If a connection error is returned — start the daemon with the `mnemostroma on` command.
 
-### Предупреждение Chrome "Расширение не из магазина"
-Это стандартное предупреждение безопасности Google Chrome для любых расширений, установленных локально. Оно появляется при запуске браузера, не мешает работе и его можно просто закрыть.
+### Chrome Warning "Extension Not from the Store"
+This is a standard Google Chrome security warning for any locally installed extension. It appears at browser startup, does not interfere with operation and can simply be closed.
 
-### Ошибка "Could not load manifest"
-Вы выбрали не ту папку при импорте. Убедитесь, что выбираете именно папку `extension` (для простого пути) или `src/extension` (для продвинутого), внутри которой непосредственно лежит файл `manifest.json` (а не наддиректории).
+### Error "Could not load manifest"
+You selected the wrong folder on import. Make sure you select exactly the `extension` folder (for the simple path) or `src/extension` (for the advanced path), which directly contains the `manifest.json` file (and not a parent directory).
