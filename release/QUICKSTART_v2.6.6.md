@@ -19,7 +19,7 @@ requires auth, and `ctx_bridge` actually persists a handoff.
 - **`mnemostroma off` grace 30 s** (was 5 s) before SIGKILL.
 - **Tray**: provider URLs while STALE, current Claude/Perplexity hints, no zombie children.
 - **Process matching**: `core/proc_match.py` matches argv tokens, not substrings.
-- **RAM budget**: `ram_budget_mb` is authoritative; default 650 → 750 MB.
+- **RAM budget**: `ram_budget_mb` is authoritative — live deployment runs 1050 MB peak. Fresh installs without the key fall back to the code default (750 MB); working set is ~100 MB daemon RSS.
 - **Clean shutdown**: `CancelledError` noise filtered out.
 
 ### Install / Upgrade

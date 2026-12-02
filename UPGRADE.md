@@ -17,6 +17,9 @@
 - **`mnemostroma off` grace is 30 s** (was 5 s) before SIGKILL, so an in-flight write can
   finish.
 - **Tray** shows provider URLs while the tunnel is STALE and reaps spawned children.
+- **RAM:** working set is ~100MB daemon RSS (at ~200 sessions); peak budget is 1050MB
+  (`ram_budget_mb`, live deployment). Keep at least 2GB free for headroom — the OS cap
+  `MemoryMax=1800M` lives in the systemd drop-in, not in the app config.
 
 ### Migration steps
 

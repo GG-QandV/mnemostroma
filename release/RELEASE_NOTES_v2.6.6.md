@@ -59,8 +59,10 @@ without a token must now use OAuth.
 ### RAM budget is the source of truth (v2.6.5)
 
 - `ram_budget_mb` is now the value the runtime obeys (`conductor.py`,
-  `memory/daemon_metrics.py`, `tools/admin.py`). Default raised 650 → 750 MB after the
-  2026-09-24 incident where the watchdog killed a healthy daemon under memory pressure.
+  `memory/daemon_metrics.py`, `tools/admin.py`). Code default raised 650 → 750 MB after
+  the 2026-09-24 incident where the watchdog killed a healthy daemon under memory
+  pressure. The live deployment runs a 1050 MB peak budget; working set is ~100 MB
+  daemon RSS.
 
 ### CLI
 

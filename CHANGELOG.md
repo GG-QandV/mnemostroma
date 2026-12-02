@@ -41,7 +41,7 @@
 - **fix(gateway)**: `x-opencode-session` is forwarded to opencode.ai upstreams, which reject requests without it; the conversation id keeps routing stable across turns.
 
 ### Changed
-- **fix(config)**: `ram_budget_mb` is the single source of truth for the memory budget (`conductor.py`, `memory/daemon_metrics.py`, `tools/admin.py`); previously the key was dead. Default raised 650 → 750 MB after the 2026-09-24 watchdog kill of a healthy daemon under memory pressure.
+- **fix(config)**: `ram_budget_mb` is the single source of truth for the memory budget (`conductor.py`, `memory/daemon_metrics.py`, `tools/admin.py`); previously the key was dead. Default raised 650 → 750 MB after the 2026-09-24 watchdog kill of a healthy daemon under memory pressure. Live deployment runs a 1050 MB budget with ~100 MB working daemon RSS.
 
 ### Tests
 - New: `test_proc_match.py`, `test_ram_budget.py`, `test_log_filters.py`, `test_cli_environment_guard.py`, `test_tunnel_process_ownership.py`, plus the tunnel isolation smoke script `scripts/smoke_tunnel_isolation.py`.

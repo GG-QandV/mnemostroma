@@ -35,8 +35,9 @@
 - **`logs.db` growth:** 394 MB at snapshot time, roughly double the v2.6.4 size (193 MB).
   Retention is 30 days; if the file keeps growing, check the retention job before the next
   release.
-- **`ram_budget_mb`:** the key is now authoritative. A config that still carries an explicit
-  650 MB value keeps 650 MB; remove the key to get the new 750 MB default.
+- **`ram_budget_mb`:** the key is now authoritative. Live deployment: 1050 MB peak budget,
+  ~99 MB working daemon RSS (snapshot). Fresh installs without the key get the code
+  default (750 MB).
 - **OAuth on `/mcp`:** clients that used `/mcp` or `/mcp/chatgpt` without a token now get
   401. Register through OAuth or use `/sse`, `/messages/`, `/mcp/grok` with a Bearer token
   as before.
