@@ -1,4 +1,36 @@
-## Upgrading to v2.6.5 (Current)
+## Upgrading to v2.6.6 (Current)
+
+### What changed
+
+- **Public MCP routes are fail-closed.** `/mcp` and `/mcp/chatgpt` accept OAuth tokens only;
+  a Bearer token on those routes now returns 401. `/sse` and `/messages/` still accept OAuth
+  or Bearer, and `/mcp/grok` still accepts a Bearer token in the query string. Clients that
+  connected to `/mcp` without a token must register through the OAuth flow.
+- **HTTP Read adapter (port 8762) requires auth.** Requests without a valid token are
+  rejected, and error responses no longer echo internal details.
+- **`ctx_bridge` actually writes the handoff.** The JSONL handoff and the session brief are
+  persisted and indexed; a call that used to report success without storing anything now
+  stores data.
+- **Watchdog verdict.** The daemon is restarted only after three consecutive stale checks,
+  heartbeat writes are atomic, and the proxy is probed with a live HTTP request instead of a
+  TCP connect.
+- **`mnemostroma off` grace is 30 s** (was 5 s) before SIGKILL, so an in-flight write can
+  finish.
+- **Tray** shows provider URLs while the tunnel is STALE and reaps spawned children.
+
+### Migration steps
+
+```bash
+pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.6"
+systemctl --user restart mnemostroma-daemon
+```
+
+No data migration is required. If a client used `/mcp` without a token, configure OAuth —
+see the connector guides in `docs/integration/connectors/`.
+
+---
+
+## Upgrading to v2.6.5
 
 ### Что изменилось
 

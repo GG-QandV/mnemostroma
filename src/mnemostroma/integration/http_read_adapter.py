@@ -9,9 +9,11 @@ the client config specifies base_url + token instead of MCP transport.
 Auth: same Bearer token as mcp_http_adapter (reads ~/.mnemostroma/sse_token).
 Port: 8762 (configurable via config.http_read.port).
 
-Read-only: no write/observe routes. Agent never writes memory — Observer handles that.
+Read-only API except ctx/bridge (session handoff write). Agent never writes memory
+otherwise — Observer handles that.
 """
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -30,11 +32,12 @@ from .common import (
     PrivateNetworkAccessMiddleware,
     safe_ipc_call,
 )
-from .mcp_http_adapter import is_port_in_use
 
 logger = logging.getLogger("mnemostroma.http_read_adapter")
 
 # ── Allowed read-only tools ───────────────────────────────────────────
+# Note: ctx/bridge is the single write-capable route (session handoff);
+# everything else is read-only. All other memory writes belong to Observer.
 _READ_TOOLS: dict[str, str] = {
     "ctx/semantic":    "ctx_semantic",
     "ctx/anchors":     "ctx_anchors",
@@ -50,15 +53,36 @@ _READ_TOOLS: dict[str, str] = {
 # ── Auth ──────────────────────────────────────────────────────────────
 
 def _check_auth(request: Request) -> bool:
-    bearer  = request.headers.get("Authorization", "")
-    api_key = request.headers.get("api-key", "")
-    query   = request.query_params.get("token", "")
-    return bearer == f"Bearer {TOKEN}" or api_key == TOKEN or query == TOKEN
+    """Constant-time token check; fail-closed on empty server token.
+
+    Empty TOKEN (e.g. corrupted/emptied token file) must reject ALL requests,
+    otherwise '' == '' would authenticate header-less requests (auth bypass).
+    """
+    if not TOKEN:
+        return False
+    provided: str | None = None
+    bearer = request.headers.get("Authorization", "")
+    if bearer.startswith("Bearer "):
+        provided = bearer[7:]
+    if provided is None:
+        api_key = request.headers.get("api-key")
+        if api_key is not None:
+            provided = api_key
+    if provided is None:
+        query = request.query_params.get("token")
+        if query is not None:
+            provided = query
+    if provided is None:
+        return False
+    return hmac.compare_digest(provided, TOKEN)
 
 # ── Route handlers ────────────────────────────────────────────────────
 
 async def handle_tool(request: Request) -> JSONResponse:
     """Dispatch POST /memory/<tool> to safe_ipc_call."""
+    if not _check_auth(request):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+
     route_key = request.path_params.get("tool", "")
     tool_name = _READ_TOOLS.get(route_key)
     if not tool_name:
@@ -67,12 +91,18 @@ async def handle_tool(request: Request) -> JSONResponse:
             status_code=404,
         )
 
-    if not _check_auth(request):
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-
-    try:
-        body = await request.json()
-    except Exception:
+    raw = await request.body()
+    if raw:
+        try:
+            body = json.loads(raw)
+            if not isinstance(body, dict):
+                return JSONResponse(
+                    {"error": "request body must be a JSON object"},
+                    status_code=400,
+                )
+        except Exception:
+            return JSONResponse({"error": "malformed JSON body"}, status_code=400)
+    else:
         body = {}
 
     try:
@@ -81,7 +111,7 @@ async def handle_tool(request: Request) -> JSONResponse:
         return JSONResponse(payload)
     except Exception as exc:
         logger.error("handle_tool %r failed: %s", tool_name, exc, exc_info=True)
-        return JSONResponse({"error": str(exc)}, status_code=500)
+        return JSONResponse({"error": "internal error"}, status_code=500)
 
 
 async def handle_health(request: Request) -> JSONResponse:
@@ -89,7 +119,10 @@ async def handle_health(request: Request) -> JSONResponse:
         await safe_ipc_call("ctx_active", {})
         return JSONResponse({"status": "ok", "adapter": "http_read", "daemon": "connected"})
     except Exception as exc:
-        return JSONResponse({"status": "error", "daemon": str(exc)}, status_code=503)
+        logger.error("health check failed: %s", exc, exc_info=True)
+        return JSONResponse(
+            {"status": "error", "daemon": "disconnected"}, status_code=503
+        )
 
 
 async def handle_routes(request: Request) -> JSONResponse:

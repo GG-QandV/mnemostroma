@@ -10,6 +10,7 @@ import logging
 import os
 import signal
 import time
+import urllib.request
 from pathlib import Path
 
 from mnemostroma.config import Config
@@ -190,9 +191,34 @@ def _clean_socket() -> None:
     logger.info("Removed stale socket")
 
 
+# Однократный stale heartbeat — НЕ вердикт: рваное чтение, scheduling-икота
+# или своп дают ложные срабатывания. Убиваем только после N подряд stale.
+# Счётчик сбрасывается любым свежим heartbeat. UNRESPONSIVE-ветка (нет ни
+# heartbeat, ни сокета) остаётся одношаговой: два независимых мёртвых сигнала.
+_STALE_KILL_STRIKES = 3
+_stale_streak = 0
+
+
+def _daemon_http_alive(timeout: float = 5.0) -> bool:
+    """Настоящая проверка живости: HTTP 200 от read-сервера (8762).
+
+    В отличие от голого коннекта, ответ требует живого event loop демона.
+    Блокирующий вызов до `timeout` секунд — для watchdog-каденса приемлемо.
+    """
+    try:
+        with urllib.request.urlopen(
+            "http://127.0.0.1:8762/health", timeout=timeout
+        ) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 async def _check_daemon(hb_timeout: int) -> None:  # PATCH-WD-2026-05-17
+    global _stale_streak
     hb_ok = _heartbeat_ok(hb_timeout)
     if hb_ok:
+        _stale_streak = 0
         return
 
     # Heartbeat просрочен или файла нет — проверяем сокет независимо
@@ -204,14 +230,31 @@ async def _check_daemon(hb_timeout: int) -> None:  # PATCH-WD-2026-05-17
         _kill(_PID_DAEMON, signal.SIGKILL)
         _kill_all_daemon_instances()
         _clean_socket()
+        _stale_streak = 0
     elif _HEARTBEAT_FILE.exists():
-        # Сокет отвечает, но heartbeat завис — hang
+        # Сокет отвечает, но heartbeat stale — возможно hang, возможно hiccup.
+        # Вердикт только после _STALE_KILL_STRIKES подряд + живой HTTP-опрос.
+        _stale_streak += 1
+        if _stale_streak < _STALE_KILL_STRIKES:
+            logger.warning(
+                f"Daemon heartbeat stale ({_stale_streak}/{_STALE_KILL_STRIKES}), "
+                f"socket ok — waiting for confirmation, NOT killing"
+            )
+            return
+        if _daemon_http_alive():
+            logger.warning(
+                "Daemon HANG-averted: HTTP alive despite stale heartbeat — streak reset"
+            )
+            _stale_streak = 0
+            return
         logger.error(
-            f"Daemon HANG (socket ok, heartbeat stale >{hb_timeout}s) → SIGKILL"
+            f"Daemon HANG confirmed (socket ok, heartbeat stale "
+            f">{hb_timeout}s ×{_stale_streak}, HTTP dead) → SIGKILL"
         )
         _kill(_PID_DAEMON, signal.SIGKILL)
         _kill_all_daemon_instances()
         _clean_socket()
+        _stale_streak = 0
     else:
         # Сокет жив, heartbeat файла нет — аномалия, daemon жив но не пишет heartbeat
         logger.warning(

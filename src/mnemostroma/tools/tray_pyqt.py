@@ -357,6 +357,9 @@ class DaemonTrayApp(QApplication):
                 label += f" ({short})"
         elif s == TunnelState.STALE:
             label = "Tunnel: Starting… (stale)"
+            if url:
+                short = url.replace("https://", "").replace("http://", "")[:35]
+                label += f" ({short})"
         else:
             label = "Tunnel: Off"
 
@@ -364,8 +367,10 @@ class DaemonTrayApp(QApplication):
         status_action.setEnabled(False)
         self._tunnel_submenu.addSeparator()
 
-        # --- Per-chat submenu (показываем только если ACTIVE) ---
-        if s == TunnelState.ACTIVE and url:
+        # --- Per-chat submenu (показываем всегда, когда есть URL: ACTIVE или
+        # STALE-с-каноникалом — туннель может работать без отслеженного PID,
+        # например через системный cloudflared) ---
+        if url:
             try:
                 from mnemostroma.integration.mcp_oauth_adapter import load_route_config
                 routes = load_route_config().routes

@@ -792,6 +792,12 @@ def _cmd_on() -> None:
 def _cmd_off() -> None:
     import os
     import time as _time
+    # SIGTERM-grace: демону 800МБ/29 потоков нужно >5с на садун (ONNX,
+    # потоки). Короткий grace превращал каждый `off` в SIGKILL + авторестарт
+    # systemd (счётчик NRestarts++, BindsTo-каскад). 30с покрывает садун,
+    # systemd-TimeoutStopSec=10с при этом уже не срабатывает первым.
+    _GRACE_POLLS = 60
+    _POLL_SEC = 0.5
     pid = _read_pid()
     if pid is None:
         print("Daemon not running")
@@ -801,8 +807,8 @@ def _cmd_off() -> None:
         os.kill(pid, signal.SIGTERM)
     except OSError:
         pass
-    for _ in range(10):
-        _time.sleep(0.5)
+    for _ in range(_GRACE_POLLS):
+        _time.sleep(_POLL_SEC)
         if not _is_process_alive(pid):
             print("stopped")
             _remove_pid_safe(pid)
@@ -814,7 +820,7 @@ def _cmd_off() -> None:
         pass
     _remove_pid_safe(pid)
     _READY_FILE.unlink(missing_ok=True)
-    print("killed")
+    print(f"killed (SIGKILL, SIGTERM grace {_GRACE_POLLS * _POLL_SEC:.0f}s exceeded)")
 
 def _print_status(pid_path: Path = _PID_FILE) -> None:
     print("\nMnemostroma status\n")

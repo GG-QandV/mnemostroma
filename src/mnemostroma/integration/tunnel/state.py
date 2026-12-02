@@ -42,6 +42,10 @@ def _get_base() -> Path:
 _BASE = _get_base()
 _URL_FILE = _BASE / "tunnel_url"
 _PID_FILE = _BASE / "serveo_tunnel.pid"
+# Каноническое хранилище URL (пишет manager._save_tunnel_url).
+# Flat-алиас tunnel_url удаляют serveo-stop/cli-stop/_cleanup_stale_files,
+# поэтому при его отсутствии читаем отсюда — safety net для трея и адаптеров.
+_URLS_DIR = _BASE / "tunnel_urls"
 
 _CLOUDFLARED_PROCESS_NAMES: frozenset[str] = frozenset({
     "cloudflared",
@@ -101,6 +105,11 @@ def read_snapshot() -> TunnelSnapshot:
         except Exception:
             pass
 
+    if url is None:
+        # Flat-алиас удалён (serveo-stop/cli-stop/stale-cleanup), а туннель
+        # может быть жив (attach-mode): берём из canonical store.
+        url = _read_canonical_url()
+
     if pid_alive and url:
         return TunnelSnapshot(TunnelState.ACTIVE, url, pid)
 
@@ -112,9 +121,11 @@ def read_snapshot() -> TunnelSnapshot:
         _cleanup_stale_files()
         return TunnelSnapshot(TunnelState.DEAD, None, None)
 
-    # PID-файла нет, но URL есть — туннель стартует, не трогаем
+    # PID-файла нет, но URL есть — туннель стартует, не трогаем.
+    # URL отдаём как есть: потребителям (трей, адаптеры) нужен адрес,
+    # даже пока PID не записан (attach-mode вообще его не пишет сразу).
     if not pid_file_exists and url:
-        return TunnelSnapshot(TunnelState.STALE, None, None)
+        return TunnelSnapshot(TunnelState.STALE, url, None)
 
     return TunnelSnapshot(TunnelState.DEAD, None, None)
 
@@ -439,9 +450,34 @@ def _kill_port_occupants(port: int) -> list[int]:
 
 # ─── Public helpers ────────────────────────────────────────────────────────────
 
+def _read_canonical_url() -> str | None:
+    """Самый свежий URL из tunnel_urls/user-*.txt.
+
+    Canonical store пишет только manager._save_tunnel_url и ничего
+    его не удаляет (в отличие от flat-алиаса). Первая непустая строка.
+    """
+    try:
+        cands = sorted(
+            _URLS_DIR.glob("user-*.txt"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+    except Exception:
+        return None
+    for cand in cands:
+        try:
+            for line in cand.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    return line.strip()
+        except Exception:
+            continue
+    return None
+
+
 def get_tunnel_url() -> str | None:
-    """Читает URL активного туннеля из flat-файла."""
-    return read_snapshot().url
+    """Читает URL активного туннеля: flat-файл, иначе canonical store."""
+    snap = read_snapshot()
+    return snap.url
 
 
 def get_tunnel_token() -> str | None:

@@ -135,8 +135,15 @@ _TOOLS = [
     },
     {
         "name": "ctx_bridge",
-        "description": "Generate a structured context bridge package for handoff to the next agent.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "Generate a structured context bridge package AND persist the handoff (accomplished/decisions/next_step). Omitting all three args keeps the legacy read-only summary.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "accomplished": {"type": "array", "items": {"type": "string"}, "description": "What was accomplished"},
+                "decisions": {"type": "array", "items": {"type": "string"}, "description": "Decisions made"},
+                "next_step": {"type": "string", "description": "What to do next"},
+            },
+        },
     },
     {
         "name": "ctx_recent",

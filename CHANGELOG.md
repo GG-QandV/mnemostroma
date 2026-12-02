@@ -1,3 +1,56 @@
+## 2.6.6 — 2026-12-02
+
+### Security
+- **fix(oauth)**: public MCP routes are fail-closed. `/mcp` and `/mcp/chatgpt` accept OAuth
+  tokens only; a Bearer token or no token returns `401 {"error":"unauthorized"}`. `/sse` and
+  `/messages/` still accept OAuth or Bearer; `/mcp/grok` keeps query-string Bearer tokens.
+- **fix(http-read)**: the adapter on port 8762 requires auth and error responses no longer
+  echo internal details.
+
+### Added
+- **feat(bridge)**: `ctx_bridge` accepts handoff arguments and persists them — JSONL handoff
+  file plus a session brief indexed in RAM, HNSW and SQLite.
+- **fix(watchdog)**: restart only after three consecutive stale checks; atomic heartbeat;
+  proxy probed with a live HTTP request instead of a TCP connect.
+- **fix(tray)**: provider URLs shown while the tunnel is STALE, with current
+  Claude/Perplexity connection hints; spawned children are reaped.
+- **fix(cli)**: `mnemostroma off` waits 30 s (was 5 s) after SIGTERM before SIGKILL.
+- **fix(tunnel)**: tray shows an honest state — PID re-marked, URL from canonical source.
+- **fix(tests)**: stale expectation in `test_oauth_adapter_patched.py` updated to the
+  fail-closed `/mcp` behavior (expects 401 without a token).
+
+### Docs
+- `docs/integration/connectors/` — connector specs and provider guides.
+- `ALERT-SIGKILL.md`, `docs/ops/SIGKILL-ATTRIBUTION.md` — SIGKILL attribution runbook.
+- README and `INSTALL.md` fully translated to English; anchors verified.
+- Release assets: `release/RELEASE_NOTES_v2.6.6.md`, `release/QUICKSTART_v2.6.6.md`,
+  `release/SYSTEM_ASSESSMENT_v2.6.6.md`.
+
+### Tests
+- Full run on `main`: 1899 passed, 25 skipped, 1 xfailed.
+
+## 2.6.5 — 2026-12-02
+
+### Fixed
+- **fix(proc)**: daemon and helper processes are identified by `argv` tokens (`core/proc_match.py`) instead of substring matching. A stop or kill could previously land on the caller's own shell or on an unrelated Python process whose command line merely contained the pattern.
+- **fix(integration)**: a tunnel restart no longer kills foreign `cloudflared` processes; the manager records the PID it spawned and `integration/tunnel/state.py` keeps ownership metadata for the tray.
+- **fix(watchdog)**: proxy health is checked with an HTTPS `/health` request instead of a TCP connect, so an open port is no longer reported as ok while the proxy is dead.
+- **fix(tray)**: spawned children are reaped; a discarded `Popen` handle no longer accumulates zombies.
+- **fix(stability)**: `core/log_filters.py` suppresses `CancelledError` tracebacks emitted by adapters during a normal shutdown (HTTP read, MCP HTTP/SSE/OAuth).
+- **fix(cli)**: the models manifest in `~/.mnemostroma` is refreshed when the installed version changes, and `_check_environment_ready()` is now actually called from `on` and `run`.
+- **fix(gateway)**: `x-opencode-session` is forwarded to opencode.ai upstreams, which reject requests without it; the conversation id keeps routing stable across turns.
+
+### Changed
+- **fix(config)**: `ram_budget_mb` is the single source of truth for the memory budget (`conductor.py`, `memory/daemon_metrics.py`, `tools/admin.py`); previously the key was dead. Default raised 650 → 750 MB after the 2026-09-24 watchdog kill of a healthy daemon under memory pressure.
+
+### Tests
+- New: `test_proc_match.py`, `test_ram_budget.py`, `test_log_filters.py`, `test_cli_environment_guard.py`, `test_tunnel_process_ownership.py`, plus the tunnel isolation smoke script `scripts/smoke_tunnel_isolation.py`.
+- Four environment-dependent tests fixed. Full run at `2983f60`: 1843 passed, 44 skipped, 1 xfailed.
+
+### Docs
+- `docs/RESTART_WITH_NEW_NER.md`, `docs/TODO+NewPhase/INVESTIGATION_ram_oom_watchdog_kill_2026-09-24.md`, `docs/ops/2026-11-11-stability-fix.md`.
+- Release assets: `release/RELEASE_NOTES_v2.6.5.md`, `release/QUICKSTART_v2.6.5.md`, `release/SYSTEM_ASSESSMENT_v2.6.5.md`.
+
 ## Unreleased
 
 ### Added

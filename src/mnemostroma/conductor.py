@@ -11,6 +11,20 @@ from typing import Any
 import numpy as np
 
 
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Атомарная запись короткого файла: читатель никогда не видит пустой/рваный.
+
+    Нужна heartbeat-файлу: прямой write_text = truncate+write, watchdog мог
+    поймать пустой файл и засчитать ложный stale.
+    """
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        _os.fsync(f.fileno())
+    tmp.replace(path)
+
 _SESS_DIAG_KEY_ = ""  # watermark anchor — injected per-tester by issue_build.py
 
 _HEARTBEAT_FILE     = Path.home() / ".mnemostroma" / "daemon.heartbeat"
@@ -557,7 +571,7 @@ class Conductor:
         def _beat():
             while not self._stopping:
                 try:
-                    _HEARTBEAT_FILE.write_text(str(int(_time.time())))
+                    _atomic_write_text(_HEARTBEAT_FILE, str(int(_time.time())))
                 except Exception:
                     pass
                 _time.sleep(_HEARTBEAT_INTERVAL)
@@ -759,7 +773,14 @@ class Conductor:
             return await ctx_load(args["session_id"], ctx)
         if name == "ctx_bridge":
             from mnemostroma.tools.admin import ctx_bridge
-            return await ctx_bridge(ctx)
+            # Pass handoff args through — dropping them here was the P-F bug:
+            # the route is documented write-capable, the payload was silently lost.
+            return await ctx_bridge(
+                ctx,
+                accomplished=args.get("accomplished"),
+                decisions=args.get("decisions"),
+                next_step=args.get("next_step"),
+            )
 
         raise ValueError(f"Unknown tool: {name!r}")
 

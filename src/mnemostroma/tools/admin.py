@@ -4,11 +4,15 @@ import json
 import logging
 import os
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from ..core import SystemContext
 from ..memory.growth_forecast import GrowthForecast
+from ..memory.session_index import SessionBrief
 
 logger = logging.getLogger("mnemostroma.tools.admin")
 
@@ -286,16 +290,143 @@ async def ctx_pulse(ctx: SystemContext) -> dict[str, Any]:
     }
 
 
-async def ctx_bridge(ctx: SystemContext) -> dict[str, Any]:
+def _normalize_handoff(accomplished: Any, decisions: Any, next_step: Any) -> dict[str, Any] | None:
+    """Normalize ctx_bridge write args. None -> nothing to write (empty = no handoff)."""
+    def _as_list(v: Any) -> list[str]:
+        if v is None:
+            return []
+        if isinstance(v, str):
+            return [v] if v.strip() else []
+        if isinstance(v, (list, tuple)):
+            return [str(x) for x in v if str(x).strip()]
+        return [str(v)]
+
+    acc = _as_list(accomplished)
+    dec = _as_list(decisions)
+    nxt = str(next_step).strip() if next_step is not None else ""
+    if not acc and not dec and not nxt:
+        return None
+    return {"accomplished": acc, "decisions": dec, "next_step": nxt}
+
+
+def _bridges_path(ctx: SystemContext) -> Path:
+    """bridges.jsonl lives next to the main DB (fallback pattern: core/backup.py:135-138)."""
+    db = getattr(ctx, "db_path", None) or str(Path.home() / ".mnemostroma" / "mnemostroma.db")
+    return Path(str(db)).expanduser().parent / "bridges.jsonl"
+
+
+def _append_bridge(ctx: SystemContext, handoff: dict[str, Any]) -> str:
+    """Append one handoff line to bridges.jsonl (append mode — never truncate)."""
+    path = _bridges_path(ctx)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "source": "ctx_bridge",
+        **handoff,
+    }
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    return str(path)
+
+
+def _handoff_text(handoff: dict[str, Any]) -> str:
+    """Flatten the handoff into the text that gets embedded and stored."""
+    parts = []
+    if handoff["accomplished"]:
+        parts.append("Accomplished: " + "; ".join(handoff["accomplished"]))
+    if handoff["decisions"]:
+        parts.append("Decisions: " + "; ".join(handoff["decisions"]))
+    if handoff["next_step"]:
+        parts.append("Next step: " + handoff["next_step"])
+    return " | ".join(parts)
+
+
+async def _index_handoff(ctx: SystemContext, handoff: dict[str, Any]) -> str | None:
+    """Variant 2 (P-F): make the handoff a first-class session in memory.
+
+    Reuses the Observer path, nothing new invented:
+    - embed: same call as observer/steps/embed_step.py:61-62 (no manual
+      prefix -> same vector space as regular sessions);
+    - label maps + index_lock: tools/bridge.py:74-80 (ctx_load pattern);
+    - window eviction: tools/bridge.py:88 _evict_lowest_score;
+    - persistence: persist_step.py:455-457 enqueue_session; the embedding
+      column (storage/sqlite.py:1224-1245) lets conductor._hydrate_indices
+      (conductor.py:306) rebuild it after a restart.
+
+    Returns session_id, or None when degraded (no embedder/index — the JSONL
+    line is already written; degradation is logged, never silent, and never
+    fails the whole call).
+    """
+    models = getattr(ctx, "models", None)
+    embedder = getattr(models, "embedder", None)
+    index = getattr(ctx, "session_index", None)
+    if embedder is None or index is None:
+        logger.warning("ctx_bridge handoff not indexed: no embedder/session_index")
+        return None
+
+    text = _handoff_text(handoff)
+    try:
+        raw = await embedder.aencode(text)
+    except Exception as e:
+        logger.error("ctx_bridge handoff embed failed: %s", e)
+        return None
+    vec = np.asarray(raw, dtype=np.float32).flatten()
+
+    session_id = f"bridge-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+    sb = SessionBrief(
+        session_id=session_id,
+        brief=(f"handoff: {handoff['next_step']}".rstrip() or "handoff")[:50],
+        tags=["handoff", "bridge"],
+        importance="critical",
+        score=0.85,
+        resolution=1.0,
+        created_at=int(time.time()),
+        embedding=vec,
+        embedding_model_version="multilingual-e5-small",
+        content_full=text,
+        event_role="agent",
+        session_type="context",
+    )
+
+    from .bridge import _evict_lowest_score
+    window = ctx.config.resources.session_window_size
+    if len(ctx.ram_index) >= window:
+        _evict_lowest_score(ctx)
+
+    async with ctx.index_lock:
+        label = ctx.get_session_label(session_id)
+        index.add_items([vec], [label])
+        ctx.id_to_sid[label] = session_id
+        ctx.sid_to_id[session_id] = label
+
+    ctx.ram_index[session_id] = sb
+    if getattr(ctx, "persistence", None) is not None:
+        ctx.persistence.enqueue_session(sb)
+
+    return session_id
+
+
+async def ctx_bridge(
+    ctx: SystemContext,
+    accomplished: Any = None,
+    decisions: Any = None,
+    next_step: Any = None,
+) -> dict[str, Any]:
     """Generate a structured handoff packet for the next agent.
 
     Unlike ctx_inject (which builds XML for the current agent's prompt),
     ctx_bridge returns a structured dict with everything the next agent
     needs to continue work without losing context.
 
+    When accomplished/decisions/next_step are given (non-empty after
+    normalization), the handoff is also appended to bridges.jsonl and the
+    response carries handoff_saved (path) or handoff_error — the write is
+    never silent. Without those args the call is a pure read (legacy).
+
     Returns:
         Dict with: intent_summary, active_variables, last_decisions,
-                   open_issues, urgency_active, ram_sessions.
+                   open_issues, urgency_active, ram_sessions
+                   (+ handoff_saved / handoff_error when writing).
     """
     sessions = sorted(ctx.ram_index.values(), key=lambda x: x.created_at, reverse=True)
 
@@ -329,5 +460,23 @@ async def ctx_bridge(ctx: SystemContext) -> dict[str, Any]:
         "urgency_active": urgency_active[:3],
         "ram_sessions": len(ctx.ram_index),
     }
+
+    # Write path (the route is documented as the single write-capable one —
+    # http_read_adapter.py:39): persist the agent's handoff, visible in the
+    # response either way (handoff_saved / handoff_error — never silent).
+    handoff = _normalize_handoff(accomplished, decisions, next_step)
+    handoff_written = False
+    if handoff is not None:
+        try:
+            result["handoff_saved"] = _append_bridge(ctx, handoff)
+            handoff_written = True
+        except Exception as e:
+            logger.error("ctx_bridge handoff write failed: %s", e)
+            result["handoff_saved"] = None
+            result["handoff_error"] = str(e)[:200]
+        if handoff_written:
+            # Variant 2: index the handoff so the next session finds it via
+            # ctx_search(tags=["handoff"]) / ctx_semantic. None = degraded.
+            result["handoff_session_id"] = await _index_handoff(ctx, handoff)
 
     return result

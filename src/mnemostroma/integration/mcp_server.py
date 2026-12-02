@@ -198,8 +198,15 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="ctx_bridge",
-            description="Generate a structured context bridge package. Use this BEFORE ending a session if work continues, a decision was made, or a blocker remains.",
-            inputSchema={"type": "object", "properties": {}}
+            description="Generate a structured context bridge package AND persist the handoff (accomplished/decisions/next_step -> bridges.jsonl + memory index). Use this BEFORE ending a session if work continues, a decision was made, or a blocker remains. Omitting all three args keeps the legacy read-only summary.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "accomplished": {"type": "array", "items": {"type": "string"}, "description": "What was accomplished"},
+                    "decisions": {"type": "array", "items": {"type": "string"}, "description": "Decisions made"},
+                    "next_step": {"type": "string", "description": "What to do next"},
+                },
+            }
         ),
         Tool(
             name="ctx_recent",
@@ -357,7 +364,12 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
         elif name == "ctx_bridge":
             from mnemostroma.tools.admin import ctx_bridge
-            result = await ctx_bridge(ctx)
+            result = await ctx_bridge(
+                ctx,
+                accomplished=arguments.get("accomplished"),
+                decisions=arguments.get("decisions"),
+                next_step=arguments.get("next_step"),
+            )
             return [TextContent(type="text", text=_serialize(result))]
 
         elif name == "ctx_recent":

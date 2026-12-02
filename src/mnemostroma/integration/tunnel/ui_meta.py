@@ -16,13 +16,13 @@ CHAT_UI_META: dict[str, ChatMeta] = {
     "perplexity": {
         "label":       "Perplexity",
         "icon":        "🔍",
-        "hint":        "Settings → AI Plugins → MCP URL",
+        "hint":        "Plugins → Add MCP connector → Remote; Auth: OAuth (пустые поля), Transport: Streamable HTTP",
         "needs_token": False,
     },
     "claude": {
         "label":       "Claude.ai",
         "icon":        "🤖",
-        "hint":        "Settings → Integrations → Add Custom Connector",
+        "hint":        "Customize > Connectors → Add → Custom → Web",
         "needs_token": False,   # OAuth — токен не нужен пользователю
     },
     "chatgpt": {

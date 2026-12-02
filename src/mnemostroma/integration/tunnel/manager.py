@@ -185,6 +185,7 @@ async def _supervise_adapter(
             if not ok:
                 return proc
             proc = await _spawn_adapter_proc(public_url, adapter_log_file)
+            _mark_state_pid(proc.pid)
             continue
 
         # Timed out waiting (interval elapsed) — process still alive, check it actually responds.
@@ -193,6 +194,7 @@ async def _supervise_adapter(
             if not ok:
                 return proc
             proc = await _spawn_adapter_proc(public_url, adapter_log_file)
+            _mark_state_pid(proc.pid)
 
     return proc
 
