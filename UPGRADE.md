@@ -25,7 +25,26 @@
 
 ```bash
 pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.6"
-systemctl --user restart mnemostroma-daemon
+```
+
+A single `restart mnemostroma-daemon` is NOT enough: proxy, tunnel and tray would stay
+on the old code, and the live watchdog unit (`BindsTo=daemon`) would remain stopped
+after the restart. Stop the full stack watchdog-first, then start it daemon-first:
+
+```bash
+systemctl --user stop mnemostroma-watchdog.service
+systemctl --user stop mnemostroma-ui.service
+systemctl --user stop mnemostroma-tunnel.service
+systemctl --user stop mnemostroma-proxy.service
+systemctl --user stop mnemostroma-daemon.service
+mnemostroma off        # pidfile cleanup, no-op if already stopped
+mnemostroma status     # must report stopped
+
+systemctl --user start mnemostroma-daemon.service
+sleep 3; curl -s http://127.0.0.1:8762/health
+systemctl --user start mnemostroma-proxy.service mnemostroma-tunnel.service mnemostroma-ui.service
+systemctl --user start mnemostroma-watchdog.service   # last: it reacts to a missing daemon
+sleep 5 && mnemostroma status
 ```
 
 No data migration is required. If a client used `/mcp` without a token, configure OAuth —

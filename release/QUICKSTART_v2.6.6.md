@@ -30,10 +30,24 @@ pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2
 # pip install -e ".[dev]"
 ```
 
-Restart the daemon so it picks up the new version:
+Restart the full stack so every unit picks up the new version (a single daemon
+restart would leave proxy, tunnel and tray on the old code, and the watchdog
+— bound via `BindsTo=daemon` — would stay stopped):
 
 ```bash
-systemctl --user restart mnemostroma-daemon
+systemctl --user stop mnemostroma-watchdog.service
+systemctl --user stop mnemostroma-ui.service
+systemctl --user stop mnemostroma-tunnel.service
+systemctl --user stop mnemostroma-proxy.service
+systemctl --user stop mnemostroma-daemon.service
+mnemostroma off        # pidfile cleanup, no-op if already stopped
+mnemostroma status     # must report stopped
+
+systemctl --user start mnemostroma-daemon.service
+sleep 3; curl -s http://127.0.0.1:8762/health
+systemctl --user start mnemostroma-proxy.service mnemostroma-tunnel.service mnemostroma-ui.service
+systemctl --user start mnemostroma-watchdog.service   # last: it reacts to a missing daemon
+sleep 5 && mnemostroma status
 ```
 
 - If the NER bundle `gliner_small-v2.5` was never installed, run
