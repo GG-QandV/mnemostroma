@@ -198,20 +198,19 @@ class WatchUI:
         curses.init_pair(5, curses.COLOR_BLUE, -1)   # Idle
         curses.init_pair(6, 8, -1)                   # Dim (if supported)
 
-    def draw(self, logs: list, health: dict | None, db_path: Path, interval: int, window_sec: int, is_history: bool = False):
+    def draw(self, logs: list, health: dict | None, db_path: Path, interval: int, window_sec: int):
         self.stdscr.erase()
         h, w = self.stdscr.getmaxyx()
-        
+
         now_str = time.strftime("%H:%M:%S")
         y = 0
 
-        # Title bar
+        # Title bar (no LIVE/HISTORIC badge: the event stream is history-only
+        # on telemetry-free builds, so the mode label would be permanent noise)
         self.stdscr.addstr(y, 2, "─" * (w - 4), curses.A_DIM)
         y += 1
-        self.stdscr.addstr(y, 2, "  MNEMOSTROMA WATCH  ", curses.A_BOLD | curses.color_pair(1))
+        self.stdscr.addstr(y, 2, "  MNEMOSTROMA WATCH MEMORY  ", curses.A_BOLD | curses.color_pair(1))
         self.stdscr.addstr(f"│  {now_str}  ", curses.A_DIM)
-        mode_str = f" { '[HISTORIC]' if is_history else '[LIVE]' } "
-        self.stdscr.addstr(mode_str, curses.A_REVERSE | curses.color_pair(3 if is_history else 2))
         y += 1
         self.stdscr.addstr(y, 2, f"  db: {db_path.name}  window: {window_sec}s", curses.A_DIM)
         y += 1
@@ -221,15 +220,15 @@ class WatchUI:
         # Status & Health (Always show if available)
         errors = [l for l in logs if l["level"] == "ERROR"]
         warns = [l for l in logs if l["level"] == "WARNING"]
-        
+
         if not logs and not health:
             self.stdscr.addstr(y, 2, "● ", curses.color_pair(5))
             self.stdscr.addstr("READY / STANDBY", curses.A_BOLD)
             self.stdscr.addstr("  Waiting for daemon activity...")
             y += 2
         else:
-            status_pair = 4 if errors else (3 if is_history else 2)
-            status_text = "● ACTIVE " if not is_history else "● READY  "
+            status_pair = 4 if errors else 2
+            status_text = "● ACTIVE "
             
             self.stdscr.addstr(y, 2, status_text, curses.color_pair(status_pair) | curses.A_BOLD)
             # Measured memory: totals across mnemostroma processes + daemon cgroup.
@@ -356,29 +355,18 @@ async def run_watch_curses(stdscr, db_path: Path, interval: int, window_sec: int
             ch = stdscr.getch()
             if ch == ord('q'): break
             
-            # Logic: If no events in last 30s, check if there's anything in last 5m.
-            # If still nothing, check if the DB file was modified recently (daemon is alive).
+            # Fetch: live window first, then last 5 minutes, then last recorded
+            # rows for context. No mode badge: on telemetry-free builds the
+            # stream is history-only, so a LIVE/HISTORIC label would be noise.
             since_ms_live = int((time.time() - window_sec) * 1000)
             logs = _fetch(conn, since_ms_live)
-            is_history = False
-            
+
             if not logs:
                 since_ms_recent = int((time.time() - 300) * 1000) # 5 minutes
                 logs = _fetch(conn, since_ms_recent)
                 if not logs:
-                    # Check DB file modification time as a last resort for "liveness"
-                    db_mtime_age = time.time() - db_path.stat().st_mtime
-                    if db_mtime_age < 300: # 5 minutes
-                        # Still fetch top logs for context, but keep is_history=False
-                        logs = _fetch(conn, 0)[:50]
-                        is_history = False
-                    else:
-                        # Truly historic
-                        logs = _fetch(conn, 0)[:50]
-                        is_history = True
-                else:
-                    is_history = False # Still consider "live" if active in last 5m
-            
+                    logs = _fetch(conn, 0)[:50]
+
             # Hybrid Health: IPC first, then fallback to DB log
             health = None
             if pool:
@@ -391,7 +379,7 @@ async def run_watch_curses(stdscr, db_path: Path, interval: int, window_sec: int
             if health is None:
                 health = _fetch_health(conn)
             
-            ui.draw(logs, health, db_path, interval, window_sec, is_history=is_history)
+            ui.draw(logs, health, db_path, interval, window_sec)
             await asyncio.sleep(interval)
     finally:
         if pool: await pool.stop()
@@ -431,7 +419,7 @@ def _run_watch_text(db_path: Path, interval: int, window_sec: int):
                     level_icon = "✓" if log["level"] == "INFO" else "⚠️ " if log["level"] == "WARNING" else "✗"
                     print(f"  {i}. [{_fmt_ts(log['ts'])}] {level_icon} {log['component']} — {log['event']}")
             else:
-                print(f"No events in last {window_sec}s (showing history)")
+                print(f"No events in last {window_sec}s (last recorded):")
                 logs = _fetch(conn, 0)[:10]
                 for i, log in enumerate(logs, 1):
                     print(f"  {i}. [{_fmt_ts(log['ts'])}] {log['component']} — {log['event']}")
