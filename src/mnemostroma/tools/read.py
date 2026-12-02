@@ -512,4 +512,14 @@ async def ctx_active(ctx: SystemContext) -> dict[str, Any]:
 
     # Log tool call (v1.0 spec)
 
+    # Working RSS of the daemon process (cheap: single /proc read via cached psutil).
+    # This is the "working set" figure shown by watch/status; swap-aware totals
+    # (all processes + zswap) are computed by tools/watch.py, not here.
+    try:
+        import psutil
+        res["ram_mb"] = round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
+    except Exception:
+        res["ram_mb"] = 0.0
+    res["session_count"] = len(ctx.ram_index)
+
     return res

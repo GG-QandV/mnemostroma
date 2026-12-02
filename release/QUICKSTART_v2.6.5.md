@@ -38,7 +38,7 @@ No config migration is required.
 
 ```bash
 # 1. Version
-mnemostroma --version        # 2.6.5
+mnemostroma status             # Daemon: running, RAM: ... MB
 python3 ~/.mnemostroma/venv/bin/pip show mnemostroma | grep Version
 
 # 2. Daemon is up

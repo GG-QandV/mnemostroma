@@ -1,6 +1,7 @@
 import asyncio
 import curses
 import json
+import os
 import sqlite3
 import time
 from collections import Counter, defaultdict
@@ -53,12 +54,133 @@ def _fetch(conn: sqlite3.Connection, since_ms: int) -> list:
 def _fetch_health(conn: sqlite3.Connection) -> dict | None:
     try:
         row = conn.execute(
-            "SELECT data FROM onnx_logs WHERE component='conductor.health' "
+            "SELECT ts, data FROM onnx_logs WHERE component='conductor.health' "
             "ORDER BY ts DESC LIMIT 1"
         ).fetchone()
-        return json.loads(row[0]) if row else None
+        if not row:
+            return None
+        data = json.loads(row["data"])
+        data["_age_s"] = time.time() - row["ts"] / 1000
+        return data
     except Exception:
         return None
+
+_BUDGET_CACHE: dict = {"mtime": 0.0, "value": 1050.0}
+
+def _read_budget() -> float:
+    """Live RAM budget (MB) from the working config; cached by file mtime."""
+    try:
+        cfg = Path.home() / ".mnemostroma" / "config.json"
+        mtime = cfg.stat().st_mtime
+        if mtime != _BUDGET_CACHE["mtime"]:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            _BUDGET_CACHE["value"] = float(
+                data.get("resources", {}).get("ram_budget_mb", 1050.0) or 1050.0
+            )
+            _BUDGET_CACHE["mtime"] = mtime
+        return _BUDGET_CACHE["value"]
+    except Exception:
+        return 1050.0
+
+def _proc_status(pid: str, proc_root: str = "/proc") -> tuple:
+    """(rss_kb, swap_kb) from /proc/<pid>/status. (0, 0) on any failure."""
+    rss = swap = 0
+    try:
+        with open(f"{proc_root}/{pid}/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    rss = int(line.split()[1])
+                elif line.startswith("VmSwap:"):
+                    swap = int(line.split()[1])
+    except Exception:
+        pass
+    return rss, swap
+
+def _cgroup_file(cg_rel: str, name: str) -> str | None:
+    try:
+        with open(f"/sys/fs/cgroup{cg_rel}/{name}", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return None
+
+def _memory_snapshot(proc_root: str = "/proc") -> dict:
+    """Measured RAM/swap across mnemostroma processes + daemon cgroup.
+
+    Stdlib only (/proc, /sys/fs/cgroup, config mtime cache) — no new imports,
+    no extra footprint in the observed processes. Never raises; missing data
+    comes back as None and the UI skips it.
+    """
+    out: dict = {
+        "procs": 0, "rss_mb": 0.0, "swap_mb": 0.0,
+        "daemon_pid": None, "anon_mb": None, "zswap_mb": None,
+        "peak_mb": None, "cap_mb": None, "budget_mb": _read_budget(),
+    }
+    try:
+        self_pid = str(os.getpid())
+    except Exception:
+        self_pid = None
+    daemon_pid = None
+    try:
+        for pid in os.listdir(proc_root):
+            if not pid.isdigit() or (self_pid is not None and pid == self_pid):
+                continue
+            try:
+                with open(f"{proc_root}/{pid}/cmdline", "rb") as f:
+                    raw = f.read()
+            except Exception:
+                continue
+            # Strict token match: "-m mnemostroma" (module form) or a direct
+            # "<venv>/bin/mnemostroma" script. A bare substring would also catch
+            # shells whose command line merely mentions the path.
+            parts = [p for p in raw.split(b"\x00") if p]
+            if not parts:
+                continue
+            is_mod = b"-m" in parts and any(
+                t == b"mnemostroma" or t.startswith(b"mnemostroma.") for t in parts
+            )
+            is_script = parts[0].endswith(b"/mnemostroma") or parts[0] == b"mnemostroma"
+            if not (is_mod or is_script):
+                continue
+            rss, swap = _proc_status(pid, proc_root)
+            out["procs"] += 1
+            out["rss_mb"] += rss / 1024
+            out["swap_mb"] += swap / 1024
+            if daemon_pid is None and parts[-1] == b"run":
+                daemon_pid = pid
+    except Exception:
+        pass
+    out["rss_mb"] = round(out["rss_mb"], 1)
+    out["swap_mb"] = round(out["swap_mb"], 1)
+    if daemon_pid:
+        out["daemon_pid"] = int(daemon_pid)
+        try:
+            cg_rel = None
+            with open(f"{proc_root}/{daemon_pid}/cgroup", encoding="utf-8") as f:
+                for line in f:
+                    # cgroup v2: "0::<relative path>"
+                    if "::" in line:
+                        cg_rel = line.split("::", 1)[1].strip()
+                        break
+            if cg_rel:
+                stat = _cgroup_file(cg_rel, "memory.stat") or ""
+                vals = {}
+                for line in stat.splitlines():
+                    kv = line.split()
+                    if len(kv) == 2 and kv[1].lstrip("-").isdigit():
+                        vals[kv[0]] = int(kv[1])
+                if "anon" in vals:
+                    out["anon_mb"] = round(vals["anon"] / 1048576, 1)
+                if "zswap" in vals:
+                    out["zswap_mb"] = round(vals["zswap"] / 1048576, 1)
+                peak = _cgroup_file(cg_rel, "memory.peak")
+                if peak and peak.isdigit():
+                    out["peak_mb"] = round(int(peak) / 1048576, 1)
+                cap = _cgroup_file(cg_rel, "memory.max")
+                if cap and cap.isdigit():
+                    out["cap_mb"] = round(int(cap) / 1048576, 1)
+        except Exception:
+            pass
+    return out
 
 class WatchUI:
     def __init__(self, stdscr):
@@ -110,15 +232,36 @@ class WatchUI:
             status_text = "● ACTIVE " if not is_history else "● READY  "
             
             self.stdscr.addstr(y, 2, status_text, curses.color_pair(status_pair) | curses.A_BOLD)
+            # Measured memory: totals across mnemostroma processes + daemon cgroup.
+            # Replaces the old single ram_mb figure (index accounting, often 0 or stale).
+            mem = _memory_snapshot()
+            budget = mem["budget_mb"]
+            total = mem["rss_mb"] + mem["swap_mb"]
+            mem_color = 2 if total < 0.7 * budget else 3 if total < budget else 4
+            self.stdscr.addstr(" MEM: ", curses.A_DIM)
+            self.stdscr.addstr(f"ram {mem['rss_mb']:.0f}MB swap {mem['swap_mb']:.0f}MB",
+                               curses.color_pair(mem_color) | curses.A_BOLD)
+            detail = []
+            if mem["anon_mb"] is not None:
+                d = f"daemon {mem['anon_mb']:.0f}"
+                if mem["zswap_mb"]:
+                    d += f"+{mem['zswap_mb']:.0f}swap"
+                detail.append(d)
+            if mem["peak_mb"] is not None:
+                peak_s = f"peak {mem['peak_mb']:.0f}"
+                if mem["cap_mb"] is not None:
+                    peak_s += f"/{mem['cap_mb']:.0f}"
+                detail.append(peak_s)
+            detail.append(f"budget {budget:.0f}")
+            self.stdscr.addstr(("  " + " · ".join(detail))[:max(w - 8, 0)], curses.A_DIM)
             if health:
-                # Support both IPC (ctx_active) and DB (health) keys
-                ram_mb = health.get('ram_mb', 0)
                 active_vars = health.get('active_variables', [])
-                ram_color = 2 if ram_mb < 500 else 3 if ram_mb < 1000 else 4
-                self.stdscr.addstr(" RAM: ", curses.A_DIM)
-                self.stdscr.addstr(f"{ram_mb:.0f}MB", curses.color_pair(ram_color) | curses.A_BOLD)
                 if active_vars:
                     self.stdscr.addstr(f"  vars: {len(active_vars)}", curses.A_DIM)
+                age = health.get('_age_s')
+                if age is not None and age > 300:
+                    # DB-fallback row is older than the live window: mark it, don't trust it.
+                    self.stdscr.addstr(f"  health STALE {int(age // 60)}m", curses.color_pair(3))
             
             self.stdscr.addstr(f"  events: {len(logs)}", curses.A_DIM)
             if errors: self.stdscr.addstr(f"  err: {len(errors)}", curses.color_pair(4))
@@ -293,8 +436,25 @@ def _run_watch_text(db_path: Path, interval: int, window_sec: int):
                     print(f"  {i}. [{_fmt_ts(log['ts'])}] {log['component']} — {log['event']}")
 
             health = _fetch_health(conn)
+            mem = _memory_snapshot()
+            dline = f"ram {mem['rss_mb']:.0f}MB swap {mem['swap_mb']:.0f}MB"
+            if mem["anon_mb"] is not None:
+                dline += f" (daemon {mem['anon_mb']:.0f}MB"
+                if mem["zswap_mb"]:
+                    dline += f" + {mem['zswap_mb']:.0f}MB zswap"
+                dline += ")"
+            if mem["peak_mb"] is not None:
+                dline += f" peak {mem['peak_mb']:.0f}MB"
+                if mem["cap_mb"] is not None:
+                    dline += f"/{mem['cap_mb']:.0f}MB"
+            dline += f" | budget {mem['budget_mb']:.0f}MB"
+            print(f"\nMEM: {dline}")
             if health:
-                print(f"\n💚 Health: Sessions={health.get('session_count')}, RAM={health.get('ram_mb'):.1f}MB")
+                age = health.get('_age_s') or 0
+                stale = f" STALE {int(age // 60)}m" if age > 300 else ""
+                ram = health.get('ram_mb')
+                ram_s = f"{ram:.1f}MB" if isinstance(ram, (int, float)) else "?"
+                print(f"Health{stale}: Sessions={health.get('session_count', '?')}, RAM={ram_s}")
 
             print(f"\nPress Ctrl+C to exit | Next refresh in {interval}s...")
             time.sleep(interval)

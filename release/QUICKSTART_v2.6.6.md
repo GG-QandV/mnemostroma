@@ -46,7 +46,7 @@ systemctl --user restart mnemostroma-daemon
 
 ```bash
 # 1. Version
-mnemostroma --version        # 2.6.6
+mnemostroma status             # Daemon: running, RAM: ... MB
 python3 ~/.mnemostroma/venv/bin/pip show mnemostroma | grep Version
 
 # 2. Daemon is up
