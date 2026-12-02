@@ -75,7 +75,7 @@ Your Agent
 
 ```mermaid
 graph TD
-    %% Стилизация блоков (Dark Mode / Cyan Accents)
+    %% Block styling (Dark Mode / Cyan Accents)
     classDef core fill:#111116,stroke:#00f0ff,stroke-width:2px,color:#e2e8f0;
     classDef agent fill:#1a1a24,stroke:#fff,stroke-width:2px,color:#fff;
     classDef shell fill:#1a1a24,stroke:#ff003c,stroke-width:1px,color:#ff003c,stroke-dasharray: 5 5;
@@ -238,52 +238,51 @@ pip install "git+https://github.com/GG-QandV/mnemostroma.git[all]"
 mnemostroma setup
 ```
 
-**Windows — установка:**
+**Windows — installation:**
 
-> ⚠️ **Сначала установите Git** — он нужен для скачивания Mnemostroma.
+> ⚠️ **Install Git first** — it is required to download Mnemostroma.
 >
-> 👉 **[Скачать Git для Windows](https://git-scm.com/download/win)** — установите с настройками по умолчанию.
+> 👉 **[Download Git for Windows](https://git-scm.com/download/win)** — install it with the default settings.
 >
-> Python устанавливается автоматически во время установки Mnemostroma.
+> Python is installed automatically during the Mnemostroma installation.
 
-**Шаг 1.** Скачайте файл установщика:
+**Step 1.** Download the installer file:
 
-👉 **[Скачать install-windows.bat](https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/install-windows.bat)**
+👉 **[Download install-windows.bat](https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/install-windows.bat)**
 
-*(правая кнопка мыши → «Сохранить ссылку как» → Рабочий стол или папка Загрузки)*
+*(right-click → "Save link as" → Desktop or the Downloads folder)*
 
-**Шаг 2.** Дважды кликните на `install-windows.bat`.
+**Step 2.** Double-click `install-windows.bat`.
 
-Появится чёрное окно — это нормально. Установщик автоматически:
-- проверит и установит Python, если нужно
-- скачает Mnemostroma (~300 МБ моделей AI)
-- настроит автозапуск при входе в Windows
+A black window will appear — that is normal. The installer will automatically:
+- check for and install Python if needed
+- download Mnemostroma (~300 MB of AI models)
+- set up autostart at Windows sign-in
 
-**Шаг 3.** Дождитесь сообщения `Done. You can close this window.` и закройте окно.
+**Step 3.** Wait for the message `Done. You can close this window.` and close the window.
 
-> 💡 Если Windows показывает «Неизвестный издатель» — нажмите **«Подробнее» → «Выполнить в любом случае»**.
-> На семейном ПК — запустите установщик под каждой учётной записью отдельно.
+> 💡 If Windows shows "Unknown publisher" — click **"More info" → "Run anyway"**.
+> On a family PC — run the installer under each user account separately.
 
+**What is created after installation:**
 
-**Что создаётся после установки:**
-
-| Файл | Назначение |
+| File | Purpose |
 |---|---|
-| `%USERPROFILE%\.mnemostroma\install.log` | Полный лог установки для диагностики |
-| `%USERPROFILE%\.mnemostroma\install-manifest.json` | Манифест установки (используется при удалении) |
-| `%USERPROFILE%\.mnemostroma\daemon.log` | Лог работы демона |
+| `%USERPROFILE%\.mnemostroma\install.log` | Full installation log for diagnostics |
+| `%USERPROFILE%\.mnemostroma\install-manifest.json` | Installation manifest (used on uninstall) |
+| `%USERPROFILE%\.mnemostroma\daemon.log` | Daemon log |
 
-> 🤖 **Если что-то пошло не так:** откройте `install.log` из папки `%USERPROFILE%\.mnemostroma\`,
-> скопируйте содержимое и вставьте в [ChatGPT](https://chat.openai.com), [Claude](https://claude.ai) или [Gemini](https://gemini.google.com) с вопросом «что здесь пошло не так?».
+> 🤖 **If something goes wrong:** open `install.log` from the `%USERPROFILE%\.mnemostroma\` folder,
+> copy its contents and paste into [ChatGPT](https://chat.openai.com), [Claude](https://claude.ai) or [Gemini](https://gemini.google.com) asking "what went wrong here?".
 
-**Удаление:**
+**Uninstall:**
 
-👉 **[Скачать uninstall-windows.bat](https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/uninstall-windows.bat)**
+👉 **[Download uninstall-windows.bat](https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/uninstall-windows.bat)**
 
-Двойной клик — удалит задачи автозапуска, PATH и venv. Данные памяти спросит отдельно.
+Double-click — it removes the autostart tasks, PATH entry and venv. Memory data is asked about separately.
 
 <details>
-<summary>Ручная установка (для опытных пользователей)</summary>
+<summary>Manual installation (for advanced users)</summary>
 
 ```powershell
 py -3.12 -m venv "$env:USERPROFILE\.mnemostroma\venv"
@@ -292,6 +291,7 @@ mnemostroma setup
 mnemostroma service install
 mnemostroma on
 ```
+
 </details>
 
 ---
@@ -484,13 +484,13 @@ Core dependencies: `onnxruntime, tokenizers, numpy, lz4, aiosqlite`
 Mnemostroma includes a lightweight, secure browser extension that allows you to seamlessly feed chat contexts from leading LLM interfaces into your local memory layer.
 
 > [!IMPORTANT]
-> **Архитектурный принцип интеграции с публичными веб-чатами (Claude.ai, ChatGPT.com и др.):**
-> * **Веб-версии чатов НЕ поддерживают MCP-протокол напрямую** из-за ограничений безопасности песочницы браузера (Sandbox). Они не могут выполнять локальные команды stdio или открывать прямые SSE-соединения с вашей системой.
-> * По этой причине взаимодействие разделено согласно фундаментальному инварианту Мнемостромы:
->   1. **Запись памяти (Браузер → Мнемострома)**: Браузерное расширение Mnemostroma выступает в роли **«тихого наблюдателя» (Silent Observer)**. Оно работает в фоне, автоматически перехватывает ваши сообщения и ответы ИИ на поддерживаемых сайтах и отправляет их в локальную базу данных Мнемостромы через внутренний WebSocket-сервер демона (`127.0.0.1:8766`).
->   2. **Чтение памяти (Мнемострома → Агенты в IDE/CLI)**: Чтение накопленного контекста памяти выполняется вашим локальным ИИ-ассистентом (Cursor, VS Code, Claude Desktop, Claude Code), которые подключаются к демону Мнемостромы по стандартному протоколу MCP.
+> **Architectural principle of integration with public web chats (Claude.ai, ChatGPT.com, etc.):**
+> * **Web versions of chats do NOT support the MCP protocol directly** because of browser sandbox security restrictions. They cannot run local stdio commands or open direct SSE connections to your system.
+> * For this reason the interaction is split according to Mnemostroma's fundamental invariant:
+>   1. **Memory writing (Browser → Mnemostroma)**: the Mnemostroma browser extension acts as a **"silent observer" (Silent Observer)**. It runs in the background, automatically intercepts your messages and AI responses on supported sites and sends them to the local Mnemostroma database via the daemon's internal WebSocket server (`127.0.0.1:8766`).
+>   2. **Memory reading (Mnemostroma → Agents in IDE/CLI)**: reading the accumulated memory context is performed by your local AI assistant (Cursor, VS Code, Claude Desktop, Claude Code), which connects to the Mnemostroma daemon over the standard MCP protocol.
 >
-> Таким образом, для работы с веб-чатами вам **не нужно настраивать MCP в браузере**. Достаточно установить расширение, и память начнет накапливаться автоматически!
+> Thus, to work with web chats you **do not need to configure MCP in the browser**. Just install the extension and memory will start accumulating automatically!
 
 ### Supported Chat Interfaces:
 - **Claude** (`claude.ai`)

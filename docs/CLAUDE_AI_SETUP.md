@@ -43,7 +43,7 @@ Starts local servers:
 | 8766 | 127.0.0.1 | Browser extension observe receiver (no auth) |
 | 8767 | 127.0.0.1 | HTTPS passthrough proxy for Claude Code (requires `mnemostroma setup` for TLS cert) |
 
-> Port 8767 is only started if TLS cert files exist (`~/.mnemostroma/passthrough-*.pem`). See [README passthrough proxy section](../README.md#claude-code--passthrough-proxy-observer-for-cli-sessions).
+> Port 8767 is only started if TLS cert files exist (`~/.mnemostroma/certs/passthrough-*.pem`). See [README passthrough proxy section](../README.md#claude-code--passthrough-proxy-observer-for-cli-sessions).
 
 On first run, a token is generated:
 
