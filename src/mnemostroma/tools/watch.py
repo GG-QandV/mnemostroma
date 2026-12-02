@@ -228,7 +228,7 @@ class WatchUI:
             self.stdscr.addstr("  Waiting for daemon activity...")
             y += 2
         else:
-            status_pair = 2 if not errors else 4
+            status_pair = 4 if errors else (3 if is_history else 2)
             status_text = "● ACTIVE " if not is_history else "● READY  "
             
             self.stdscr.addstr(y, 2, status_text, curses.color_pair(status_pair) | curses.A_BOLD)
@@ -269,41 +269,42 @@ class WatchUI:
             y += 2
 
         if logs:
-            # Section: Observer
-            self.stdscr.addstr(y, 2, "OBSERVER", curses.color_pair(1) | curses.A_BOLD)
-            y += 1
-            self.stdscr.addstr(y, 2, "─" * 20, curses.A_DIM)
-            y += 1
-            
             by_comp = defaultdict(list)
             for l in logs: by_comp[l["component"]].append(l)
-            
+
             filter_logs = by_comp.get("observer.filter", [])
-            if filter_logs:
-                dist = Counter(l["data"].get("importance") for l in filter_logs)
-                dist_str = " ".join([f"{k}x{v}" for k, v in dist.items()])
-                self.stdscr.addstr(y, 4, f"filter: {dist_str}")
-                y += 1
-            
             score_logs = by_comp.get("observer.score", [])
+            if filter_logs or score_logs:
+                # Section: Observer (header only when it has rows)
+                self.stdscr.addstr(y, 2, "OBSERVER", curses.color_pair(1) | curses.A_BOLD)
+                y += 1
+                self.stdscr.addstr(y, 2, "─" * 20, curses.A_DIM)
+                y += 1
+
+                if filter_logs:
+                    dist = Counter(l["data"].get("importance") for l in filter_logs)
+                    dist_str = " ".join([f"{k}x{v}" for k, v in dist.items()])
+                    self.stdscr.addstr(y, 4, f"filter: {dist_str}")
+                    y += 1
+
             if score_logs:
                 avg_s = sum(l["data"].get("score", 0) for l in score_logs) / len(score_logs)
                 self.stdscr.addstr(y, 4, f"score:  avg {avg_s:.3f}")
                 y += 1
 
-            # Section: Search & Memory
-            if y < h - 4:
+            search_logs = by_comp.get("matrix.search", [])
+            conflict_logs = by_comp.get("tuner.conflict", [])
+            # Section: Search & Memory (header only when it has rows)
+            if (search_logs or conflict_logs) and y < h - 4:
                 y += 1
                 self.stdscr.addstr(y, 2, "SEARCH & MEMORY", curses.color_pair(1) | curses.A_BOLD)
                 y += 1
-                search_logs = by_comp.get("matrix.search", [])
                 if search_logs:
                     lats = [l["latency_ms"] for l in search_logs if l["latency_ms"]]
                     avg_lat = sum(lats)/len(lats) if lats else 0
                     self.stdscr.addstr(y, 4, f"search: {len(search_logs)} q  avg {avg_lat:.1f}ms", curses.color_pair(2 if avg_lat < 25 else 3))
                     y += 1
-                
-                conflict_logs = by_comp.get("tuner.conflict", [])
+
                 if conflict_logs:
                     hits = sum(1 for l in conflict_logs if l["data"].get("conflict_detected"))
                     self.stdscr.addstr(y, 4, f"conflicts: {hits} detected / {len(conflict_logs)} checked", curses.color_pair(4 if hits else 2))
