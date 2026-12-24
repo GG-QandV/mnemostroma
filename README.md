@@ -676,8 +676,8 @@ On first run, `cloudflared` (~35 MB) is downloaded automatically. You will see:
 | Chat | Where to paste | Auth |
 |---|---|---|
 | **Perplexity** | Settings → AI Plugins → MCP URL | None — just paste URL |
-| **Claude.ai** | Settings → Integrations → Add Custom Connector | OAuth — happens automatically in browser |
-| **ChatGPT** | Settings → Connectors → Add | OAuth — happens automatically in browser |
+| **Claude.ai** | Settings → Integrations → Add Custom Connector | OAuth — enter your consent secret on the page that opens |
+| **ChatGPT** | Settings → Connectors → Add | OAuth — enter your consent secret on the page that opens |
 | **Grok** | Settings → MCP → Server URL + Bearer token | Paste URL + token from `cat ~/.mnemostroma/tunnel_token` |
 
 > **Note:** The public URL changes every time you restart the tunnel (free Cloudflare plan).
@@ -722,7 +722,7 @@ The tunnel state is read from `~/.mnemostroma/tunnel_url` and `~/.mnemostroma/cl
 - The tunnel uses a dedicated `~/.mnemostroma/tunnel_token` — isolated from
   your local `ssetoken`. Revoking tunnel access doesn't affect local IDE connections.
 - All traffic between the chat and Mnemostroma is encrypted via Cloudflare HTTPS.
-- Claude.ai and ChatGPT use full OAuth 2.0 with PKCE — no manual token copy-paste needed.
+- Claude.ai and ChatGPT use OAuth 2.0 with PKCE. Access is granted only after you enter the secret from `~/.mnemostroma/oauth_consent_secret` on the consent page.
 - Your conversation content is never stored by Cloudflare — only the MCP protocol
   messages (tool calls and results) pass through the tunnel.
 

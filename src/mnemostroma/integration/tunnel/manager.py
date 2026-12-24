@@ -397,7 +397,7 @@ def _print_connection_guide(url: str, token: str) -> None:
     1. Go to Grok settings -> Connected Services -> Add MCP
     2. Select Type: SSE
     3. Paste EXACT URL: {url}/sse
-    4. Paste Bearer Token: {token}
+    4. Paste Bearer Token: run `mnemostroma tunnel status` to see it
 
   ℹ️ To stop the tunnel at any time, run:
      mnemostroma tunnel stop

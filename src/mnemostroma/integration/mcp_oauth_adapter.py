@@ -14,8 +14,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import functools
 import hashlib
 import hmac
+import html
 import inspect
 import json
 import logging
@@ -31,6 +33,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlencode
 
 import httpx
 import uvicorn
@@ -53,7 +56,7 @@ from starlette.routing import Route
 
 from mnemostroma.integration.tunnel.token import get_or_create_tunnel_token
 
-from .common import safe_ipc_call
+from .common import is_local_owner_request, safe_ipc_call
 from .mcp_stdio_adapter import _TOOLS
 
 logger: logging.Logger = logging.getLogger("mnemostroma.integration.mcp_oauth_adapter")
@@ -62,6 +65,10 @@ logger: logging.Logger = logging.getLogger("mnemostroma.integration.mcp_oauth_ad
 _clients: dict[str, dict[str, Any]] = {}
 _codes:   dict[str, dict[str, Any]] = {}
 _tokens:  dict[str, dict[str, Any]] = {}
+# Authorization requests waiting for the owner: request_id -> validated parameters.
+_pending: dict[str, dict[str, Any]] = {}
+PENDING_REQUEST_TTL_SEC: int = 300
+PENDING_REQUEST_LIMIT: int = 100
 
 # PATCH (C8, C11): TTL caps lowered per OAuth 2.1 hardening guidance.
 ACCESS_TOKEN_TTL_SEC: int = 1800          # was 3600
@@ -144,6 +151,18 @@ def load_route_config(path: Path | None = None) -> FullRouteConfig:
     return FullRouteConfig(routes=merged, watcher=watcher)
 
 
+def local_only(handler: Callable) -> Callable:
+    """Endpoints that expose secrets or control the tunnel: never through the tunnel."""
+
+    @functools.wraps(handler)
+    async def guarded(request: Request) -> Response:
+        if not is_local_owner_request(request.headers):
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        return await handler(request)
+
+    return guarded
+
+
 def _build_routes(route_cfg: dict) -> list[Route]:
     routes = [
         Route("/.well-known/oauth-authorization-server", oauth_metadata, methods=["GET"]),
@@ -155,7 +174,7 @@ def _build_routes(route_cfg: dict) -> list[Route]:
         Route("/authorize/confirm", authorize_confirm, methods=["GET", "POST"]),
         Route("/token", token, methods=["POST"]),
         Route("/health", health, methods=["GET"]),
-        Route("/mcp-config", handle_mcp_config, methods=["GET"]),
+        Route("/mcp-config", local_only(handle_mcp_config), methods=["GET"]),
     ]
     for path, cfg in route_cfg.items():
         modes = [AuthMode(m) for m in cfg["auth"]]
@@ -576,59 +595,90 @@ async def authorize(request: Request) -> Response:
             status_code=400,
         )
 
-    code: str = secrets.token_urlsafe(32)
-    state: str = p.get("state", "")
-    redirect_uri: str = p["redirect_uri"]
-    _codes[code] = {
+    now = time.time()
+    for rid in [r for r, e in _pending.items() if e["expires"] < now]:
+        del _pending[rid]
+    while len(_pending) >= PENDING_REQUEST_LIMIT:
+        del _pending[next(iter(_pending))]
+
+    request_id = secrets.token_urlsafe(32)
+    _pending[request_id] = {
         "client_id": client_id,
         "pkce_challenge": p["code_challenge"],
-        "redirect_uri": redirect_uri,
-        "expires": time.time() + AUTHORIZATION_CODE_TTL_SEC,  # PATCH (C11): 60s
+        "redirect_uri": p["redirect_uri"],
+        "state": p.get("state", ""),
+        "expires": now + PENDING_REQUEST_TTL_SEC,
     }
+    get_consent_secret()  # create the file before the owner is asked for it
+    return _consent_page(request_id, p["redirect_uri"])
 
-    # Немедленный редирект (Perplexity получает код сразу)
-    # Consent screen открывается в браузере асинхронно
-    base: str = PUBLIC_URL if PUBLIC_URL else _base_url(request)
+
+def get_consent_secret() -> str:
+    """The owner's approval secret. Never sent anywhere; read it from the file."""
+    path = _MNEMO_DIR / "oauth_consent_secret"
     try:
-        import webbrowser
-        webbrowser.open(f"{base}/authorize/confirm?code={code}&state={state}")
-    except Exception:
-        pass
+        value = path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        value = ""
+    if value:
+        return value
+    value = secrets.token_urlsafe(24)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(value + "\n")
+    return value
 
-    return RedirectResponse(f"{redirect_uri}?code={code}&state={state}", status_code=302)
+
+def _consent_page(request_id: str, redirect_uri: str, error: str = "") -> Response:
+    page = (
+        "<html><body><h2>Allow access to your Mnemostroma memory?</h2>"
+        f"<p>The client will be redirected to <code>{html.escape(redirect_uri)}</code></p>"
+        f"<p>{html.escape(error)}</p>"
+        '<form method="post" action="authorize/confirm">'
+        f'<input type="hidden" name="request_id" value="{request_id}">'
+        "<p>Secret from <code>~/.mnemostroma/oauth_consent_secret</code>:</p>"
+        '<input type="password" name="secret" required autofocus>'
+        '<button type="submit">Allow</button></form>'
+        "<p>If you did not start this connection, close this tab.</p></body></html>"
+    )
+    return Response(
+        page,
+        status_code=401 if error else 200,
+        media_type="text/html",
+        headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"},
+    )
 
 
 async def authorize_confirm(request: Request) -> Response:
-    """PATCH (P0-2, CRITICAL): this handler no longer mints a fresh
-    authorization code from raw, unvalidated query/form input. Previously
-    it accepted arbitrary client_id/redirect_uri/code_challenge and created
-    a brand-new usable `code` entry — a complete bypass of authorize()'s
-    validation (including the redirect_uri check added above).
-
-    It now ONLY accepts a `code` that was already issued by authorize(),
-    verifies it still exists (i.e. hasn't expired / wasn't already
-    exchanged), and shows an informational page. It never creates new
-    grants.
-    """
-    form_data = {}
-    if request.method == "POST":
-        try:
-            form_data = dict(await request.form())
-        except Exception:
-            pass
-
-    code = str(request.query_params.get("code", ""))
-    if request.method == "POST":
-        submitted = form_data.get("code")
-        if submitted is not None:
-            code = str(submitted)
-
-    entry = _codes.get(code)
+    """The only place where an authorization code is created: after the owner's secret."""
+    form: Any = await request.form() if request.method == "POST" else {}
+    request_id = str(form.get("request_id", ""))
+    entry = _pending.get(request_id)
     if not entry or time.time() > entry["expires"]:
-        html = "<html><body><h2>Invalid or expired authorization request.</h2></body></html>"
-        return Response(html, status_code=400, media_type="text/html")
-    html = "<html><body><h2>Authorization complete</h2><p>You may close this tab.</p></body></html>"
-    return Response(html, status_code=200, media_type="text/html")
+        page = "<html><body><h2>Invalid or expired authorization request.</h2></body></html>"
+        return Response(page, status_code=400, media_type="text/html")
+
+    supplied = str(form.get("secret", "")).strip()
+    if not hmac.compare_digest(supplied.encode(), get_consent_secret().encode()):
+        logger.warning("OAuth approval refused: wrong secret (client %s)", entry["client_id"])
+        return _consent_page(request_id, entry["redirect_uri"], "Wrong secret.")
+
+    del _pending[request_id]
+    code: str = secrets.token_urlsafe(32)
+    _codes[code] = {
+        "client_id": entry["client_id"],
+        "pkce_challenge": entry["pkce_challenge"],
+        "redirect_uri": entry["redirect_uri"],
+        "expires": time.time() + AUTHORIZATION_CODE_TTL_SEC,  # PATCH (C11): 60s
+    }
+    query = {"code": code}
+    if entry["state"]:
+        query["state"] = entry["state"]
+    separator = "&" if "?" in entry["redirect_uri"] else "?"
+    return RedirectResponse(
+        f"{entry['redirect_uri']}{separator}{urlencode(query)}", status_code=302
+    )
 
 
 # ── /token — code → access_token ─────────────────────────────────────────────
@@ -993,10 +1043,10 @@ _SERVICE_ENTRIES: dict[str, RouteEntry] = {
     "/authorize/confirm": RouteEntry([AuthMode.NONE], authorize_confirm, ["GET", "POST"]),
     "/token":             RouteEntry([AuthMode.NONE], token,             ["POST"]),
     "/health":            RouteEntry([AuthMode.NONE], health,            ["GET"]),
-    "/mcp-config":        RouteEntry([AuthMode.NONE], handle_mcp_config, ["GET"]),
-    "/tunnel/status":     RouteEntry([AuthMode.NONE], tunnel_status,     ["GET"]),
-    "/tunnel/start":      RouteEntry([AuthMode.NONE], tunnel_start,      ["POST"]),
-    "/tunnel/stop":       RouteEntry([AuthMode.NONE], tunnel_stop,       ["POST"]),
+    "/mcp-config":        RouteEntry([AuthMode.NONE], local_only(handle_mcp_config), ["GET"]),
+    "/tunnel/status":     RouteEntry([AuthMode.NONE], local_only(tunnel_status),     ["GET"]),
+    "/tunnel/start":      RouteEntry([AuthMode.NONE], local_only(tunnel_start),      ["POST"]),
+    "/tunnel/stop":       RouteEntry([AuthMode.NONE], local_only(tunnel_stop),       ["POST"]),
 }
 
 

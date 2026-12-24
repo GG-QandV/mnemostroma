@@ -16,7 +16,7 @@ TOKEN_VALUE = "test-bearer-token-xyz"
 
 @pytest.fixture(autouse=True)
 def patch_tokens(monkeypatch):
-    monkeypatch.setattr("mnemostroma.integration.mcp_oauth_adapter.TOKEN", TOKEN_VALUE)
+    monkeypatch.setattr("mnemostroma.integration.mcp_oauth_adapter.get_or_create_tunnel_token", lambda: TOKEN_VALUE)
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +57,8 @@ def app(mock_sm):
 
 @pytest.fixture
 def client(app):
-    return TestClient(app, raise_server_exceptions=False)
+    with TestClient(app, raise_server_exceptions=False, base_url="http://127.0.0.1") as c:
+        yield c
 
 
 @pytest.fixture
@@ -145,11 +146,11 @@ class TestLoadRouteConfig:
             load_route_config(p)
 
     def test_load_route_config_empty_routes(self, tmp_path):
-        from mnemostroma.integration.mcp_oauth_adapter import load_route_config
+        from mnemostroma.integration.mcp_oauth_adapter import load_route_config, DEFAULT_ROUTES
         p = tmp_path / "empty.json"
         p.write_text(json.dumps({"routes": {}}))
         result = load_route_config(p)
-        assert result.routes == {}
+        assert result.routes == DEFAULT_ROUTES
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -168,7 +169,7 @@ class TestMakeAppWithConfig:
             return_value=mock_sm,
         ):
             app = make_app(str(p))
-        with TestClient(app) as c:
+        with TestClient(app, base_url="http://127.0.0.1") as c:
             r = c.get("/custom")
             assert r.status_code != 404
 
@@ -179,7 +180,7 @@ class TestMakeAppWithConfig:
             return_value=mock_sm,
         ):
             app = make_app()
-        with TestClient(app) as c:
+        with TestClient(app, base_url="http://127.0.0.1") as c:
             for path in DEFAULT_ROUTES:
                 methods = {"GET"}
                 if path in ("/messages/",):
@@ -203,7 +204,7 @@ class TestMakeAppWithConfig:
             return_value=mock_sm,
         ):
             app = make_app()
-        with TestClient(app) as c:
+        with TestClient(app, base_url="http://127.0.0.1") as c:
             for svc in ("/health", "/mcp-config", "/.well-known/oauth-authorization-server",
                         "/register", "/authorize", "/token"):
                 r = c.get(svc)
@@ -216,7 +217,7 @@ class TestMakeAppWithConfig:
             return_value=mock_sm,
         ):
             app = make_app()
-        with TestClient(app) as c:
+        with TestClient(app, base_url="http://127.0.0.1") as c:
             r = c.get("/context-manager/health", headers={"Authorization": f"Bearer {TOKEN_VALUE}"})
             assert r.status_code != 404
 
@@ -227,7 +228,7 @@ class TestMakeAppWithConfig:
             return_value=mock_sm,
         ):
             app = make_app()
-        with TestClient(app) as c:
+        with TestClient(app, base_url="http://127.0.0.1") as c:
             assert app.state.route_config.routes == DEFAULT_ROUTES
 
     def test_make_app_with_custom_config_overrides_defaults(self, mock_sm, tmp_path):
@@ -240,7 +241,7 @@ class TestMakeAppWithConfig:
             return_value=mock_sm,
         ):
             app = make_app(str(p))
-        with TestClient(app, raise_server_exceptions=False) as c:
+        with TestClient(app, raise_server_exceptions=False, base_url="http://127.0.0.1") as c:
             with respx.mock:
                 respx.get("http://localhost:3847/custom-only").mock(
                     return_value=httpx.Response(200, json={"ok": True})

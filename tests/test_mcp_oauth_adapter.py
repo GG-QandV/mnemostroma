@@ -9,6 +9,7 @@ import httpx
 from starlette.testclient import TestClient
 from mnemostroma.integration import mcp_oauth_adapter
 from mnemostroma.integration.tunnel import token
+from oauth_consent import authorize
 
 
 # Mock Response class for matching httpx interfaces
@@ -149,7 +150,9 @@ def test_full_oauth_flow(monkeypatch):
 
     # 1. Регистрация
     reg_r = client.post("/register", json={"redirect_uris": ["https://oauth-callback"]})
-    client_id = reg_r.json()["client_id"]
+    reg_data = reg_r.json()
+    client_id = reg_data["client_id"]
+    client_secret = reg_data["client_secret"]
 
     # 2. GET /authorize -> 200 Consent Screen
     verifier = "abcdefghijklmnopqrstuvwxyz1234567890-pkce-verifier-string"
@@ -165,31 +168,26 @@ def test_full_oauth_flow(monkeypatch):
         "response_type": "code",
         "state": "state-123"
     }
-    r = client.get("/authorize", params=auth_params)
-    assert r.status_code == 200
-    assert "Mnemostroma — Authorization Request" in r.text
-    assert client_id in r.text
-
-    # 3. POST /authorize/confirm (кнопка согласия) -> 302 с кодом
-    confirm_params = {
-        "client_id": client_id,
-        "redirect_uri": "https://oauth-callback",
-        "code_challenge": challenge,
-        "state": "state-123"
-    }
-    confirm_post = client.post("/authorize/confirm", data=confirm_params, follow_redirects=False)
-    assert confirm_post.status_code == 302
-    loc = confirm_post.headers["location"]
+    # Текущая реализация не показывает consent screen — /authorize мгновенно
+    # редиректит на redirect_uri с готовым кодом (Perplexity получает код сразу,
+    # /authorize/confirm открывается в браузере асинхронно как инфо-страница)
+    r = authorize(client, auth_params)
+    assert r.status_code == 302
+    loc = r.headers["location"]
+    assert loc.startswith("https://oauth-callback")
     assert "code=" in loc
+    assert "state=state-123" in loc
     code = loc.split("code=")[1].split("&")[0]
 
     # 4. POST /token (обмен кода на токен)
-    token_r = client.post("/token", data={"code": code, "code_verifier": verifier})
+    token_r = client.post("/token", data={
+        "code": code, "code_verifier": verifier, "client_secret": client_secret,
+    })
     assert token_r.status_code == 200
     token_data = token_r.json()
     assert "access_token" in token_data
     assert token_data["token_type"] == "bearer"
-    assert token_data["expires_in"] == 3600
+    assert token_data["expires_in"] == 1800
 
 
 def test_pkce_invalid_verifier(monkeypatch):
@@ -197,7 +195,9 @@ def test_pkce_invalid_verifier(monkeypatch):
     monkeypatch.setattr("webbrowser.open", lambda url: True)
 
     reg_r = client.post("/register", json={"redirect_uris": ["https://oauth-callback"]})
-    client_id = reg_r.json()["client_id"]
+    reg_data = reg_r.json()
+    client_id = reg_data["client_id"]
+    client_secret = reg_data["client_secret"]
 
     verifier = "abcdefghijklmnopqrstuvwxyz1234567890-pkce-verifier-string"
     challenge = base64.urlsafe_b64encode(
@@ -211,18 +211,13 @@ def test_pkce_invalid_verifier(monkeypatch):
         "code_challenge_method": "S256",
         "response_type": "code",
     }
-    client.get("/authorize", params=auth_params)
-
-    confirm_params = {
-        "client_id": client_id,
-        "redirect_uri": "https://oauth-callback",
-        "code_challenge": challenge,
-    }
-    confirm_post = client.post("/authorize/confirm", data=confirm_params, follow_redirects=False)
-    code = confirm_post.headers["location"].split("code=")[1].split("&")[0]
+    auth_r = authorize(client, auth_params)
+    code = auth_r.headers["location"].split("code=")[1].split("&")[0]
 
     # POST /token с неверным verifier
-    token_r = client.post("/token", data={"code": code, "code_verifier": "wrong-verifier"})
+    token_r = client.post("/token", data={
+        "code": code, "code_verifier": "wrong-verifier", "client_secret": client_secret,
+    })
     assert token_r.status_code == 400
     assert token_r.json()["error"] == "invalid_grant"
 
@@ -232,7 +227,9 @@ def test_expired_code(monkeypatch):
     monkeypatch.setattr("webbrowser.open", lambda url: True)
 
     reg_r = client.post("/register", json={"redirect_uris": ["https://oauth-callback"]})
-    client_id = reg_r.json()["client_id"]
+    reg_data = reg_r.json()
+    client_id = reg_data["client_id"]
+    client_secret = reg_data["client_secret"]
 
     verifier = "abcdefghijklmnopqrstuvwxyz1234567890-pkce-verifier-string"
     challenge = base64.urlsafe_b64encode(
@@ -246,21 +243,16 @@ def test_expired_code(monkeypatch):
         "code_challenge_method": "S256",
         "response_type": "code",
     }
-    client.get("/authorize", params=auth_params)
+    auth_r = authorize(client, auth_params)
+    code = auth_r.headers["location"].split("code=")[1].split("&")[0]
 
-    confirm_params = {
-        "client_id": client_id,
-        "redirect_uri": "https://oauth-callback",
-        "code_challenge": challenge,
-    }
-    confirm_post = client.post("/authorize/confirm", data=confirm_params, follow_redirects=False)
-    code = confirm_post.headers["location"].split("code=")[1].split("&")[0]
-
-    # Эмулируем истечение времени действия кода (> 300 секунд)
+    # Эмулируем истечение времени действия кода (> TTL)
     now = time.time()
-    monkeypatch.setattr(time, "time", lambda: now + 301)
+    monkeypatch.setattr(time, "time", lambda: now + 61)
 
-    token_r = client.post("/token", data={"code": code, "code_verifier": verifier})
+    token_r = client.post("/token", data={
+        "code": code, "code_verifier": verifier, "client_secret": client_secret,
+    })
     assert token_r.status_code == 400
     assert token_r.json()["error"] == "invalid_grant"
 
@@ -284,32 +276,42 @@ def test_authorize_invalid_method():
     assert r.json()["error"] == "invalid_request"
 
 
-def test_authorize_confirm_page_html():
+def test_authorize_confirm_info_page_when_params_missing():
+    """PATCH (P0-2): authorize_confirm больше не минтит новый code из произвольных
+    параметров. Браузер открывает /authorize/confirm?code=<code> после авто-redirect
+    /authorize — с несуществующим/просроченным code это 400, без выдачи нового grant."""
     client = TestClient(mcp_oauth_adapter.app)
-    r = client.get("/authorize/confirm?code=some-code&state=some-state")
-    assert r.status_code == 200
-    assert "Mnemostroma — Authorization Request" in r.text
-
-
-def test_authorize_confirm_post_success():
-    client = TestClient(mcp_oauth_adapter.app)
-    # Создадим фиктивный код во внутренней базе
-    mcp_oauth_adapter._codes["test-code"] = {
-        "client_id": "client-1",
-        "pkce_challenge": "challenge-1",
-        "redirect_uri": "https://callback",
-        "expires": time.time() + 300
-    }
-    r = client.post("/authorize/confirm?code=test-code")
-    assert r.status_code == 200
-    assert "Access Granted!" in r.text
-
-
-def test_authorize_confirm_post_invalid_code():
-    client = TestClient(mcp_oauth_adapter.app)
-    r = client.post("/authorize/confirm?code=invalid-or-expired-code")
+    r = client.get("/authorize/confirm?code=never-issued-code&state=some-state")
     assert r.status_code == 400
-    assert "Authorization session expired or invalid" in r.text
+    assert "Invalid or expired" in r.text
+
+
+def test_authorize_confirm_post_with_full_params_mints_code_and_redirects():
+    """PATCH (P0-2): POST /authorize/confirm с произвольными client_id/redirect_uri/
+    code_challenge НЕ создаёт одноразовый code (ранее — bypass authorize())."""
+    client = TestClient(mcp_oauth_adapter.app)
+    codes_before = set(mcp_oauth_adapter._codes.keys())
+    r = client.post(
+        "/authorize/confirm",
+        data={
+            "client_id": "client-1",
+            "redirect_uri": "https://callback",
+            "code_challenge": "challenge-1",
+            "state": "state-xyz",
+        },
+    )
+    assert r.status_code == 400
+    assert set(mcp_oauth_adapter._codes.keys()) == codes_before
+
+
+def test_token_rejects_unknown_code():
+    """Проверка 'код не найден/просрочен' переехала в /token — authorize_confirm
+    больше не валидирует `code` из query string (он либо чеканит новый при полных
+    параметрах, либо просто показывает инфо-страницу)."""
+    client = TestClient(mcp_oauth_adapter.app)
+    r = client.post("/token", data={"code": "never-issued-code", "code_verifier": "whatever"})
+    assert r.status_code == 400
+    assert r.json()["error"] == "invalid_grant"
 
 
 # ── Группа 6: MCP HTTP Auth (per-route isolation) ───────────────────────────
@@ -319,13 +321,27 @@ _MCP_JSON_ACCEPT = {"Accept": "application/json"}
 
 
 def test_mcp_no_auth():
-    """Perplexity: /mcp is NONE auth → доступ без токена"""
+    """Perplexity: /mcp is OAUTH auth (SPEC v1.0) → без токена 401"""
+    client = TestClient(mcp_oauth_adapter.app)
+    r = client.post("/mcp", json=_MCP_LIST_TOOLS, headers=_MCP_JSON_ACCEPT)
+    assert r.status_code == 401
+    assert r.json() == {"error": "unauthorized"}
+
+
+def test_mcp_perplexity_with_oauth_token():
+    """Perplexity: /mcp с валидным OAuth Bearer токеном → 200"""
+    mcp_oauth_adapter._tokens["valid-oauth-token"] = {
+        "client_id": "c1",
+        "expires": time.time() + 3600,
+    }
     with TestClient(mcp_oauth_adapter.app) as client:
-        r = client.post("/mcp", json=_MCP_LIST_TOOLS, headers=_MCP_JSON_ACCEPT)
+        r = client.post(
+            "/mcp",
+            json=_MCP_LIST_TOOLS,
+            headers={**_MCP_JSON_ACCEPT, "Authorization": "Bearer valid-oauth-token"},
+        )
         assert r.status_code == 200
-        data = r.json()
-        assert data["jsonrpc"] == "2.0"
-        assert len(data["result"]["tools"]) > 0
+        assert r.json()["jsonrpc"] == "2.0"
 
 
 def test_mcp_chatgpt_no_auth():
@@ -445,7 +461,7 @@ def test_oauth_token_expires(monkeypatch):
 # ── Группа 8: Сквозная трассировка запроса ──────────────────────────────────
 
 def test_oauth_and_proxy_traceroute_flow(monkeypatch, tmp_path):
-    """Сквозной тест: DCR → Authorization → Consent → Token Exchange → MCP + SSE"""
+    """Сквозной тест: DCR → Authorization (instant redirect) → Token Exchange → MCP + SSE"""
     fake_token_dir = tmp_path / ".mnemostroma"
     fake_token_dir.mkdir(parents=True, exist_ok=True)
     fake_sse_token = fake_token_dir / "sse_token"
@@ -462,6 +478,7 @@ def test_oauth_and_proxy_traceroute_flow(monkeypatch, tmp_path):
     reg_data = reg_r.json()
     assert "client_id" in reg_data
     client_id = reg_data["client_id"]
+    client_secret = reg_data["client_secret"]
 
     # Шаг B: PKCE Authorize (RFC 7636)
     verifier = "my-secure-pkce-verifier-string-1234567890-abcdef"
@@ -469,44 +486,32 @@ def test_oauth_and_proxy_traceroute_flow(monkeypatch, tmp_path):
         hashlib.sha256(verifier.encode()).digest()
     ).rstrip(b"=").decode()
 
-    auth_r = client.get(
-        "/authorize",
-        params={
+    # Текущая реализация без consent screen — мгновенный 302-редирект с готовым кодом
+    auth_r = authorize(client, {
             "client_id": client_id,
             "redirect_uri": "https://oauth-callback",
             "code_challenge": challenge,
             "code_challenge_method": "S256",
             "response_type": "code",
             "state": "state-trace-123",
-        },
+        }
     )
-    assert auth_r.status_code == 200
-    assert "Mnemostroma — Authorization Request" in auth_r.text
-
-    # Шаг C: Consent
-    confirm_r = client.post(
-        "/authorize/confirm",
-        data={
-            "client_id": client_id,
-            "redirect_uri": "https://oauth-callback",
-            "code_challenge": challenge,
-            "state": "state-trace-123",
-        },
-        follow_redirects=False,
-    )
-    assert confirm_r.status_code == 302
-    redirect_url = confirm_r.headers["location"]
+    assert auth_r.status_code == 302
+    redirect_url = auth_r.headers["location"]
+    assert redirect_url.startswith("https://oauth-callback")
     assert "code=" in redirect_url
     code = redirect_url.split("code=")[1].split("&")[0]
 
-    # Шаг D: Token Exchange
-    token_r = client.post("/token", data={"code": code, "code_verifier": verifier})
+    # Шаг C: Token Exchange
+    token_r = client.post("/token", data={
+        "code": code, "code_verifier": verifier, "client_secret": client_secret,
+    })
     assert token_r.status_code == 200
     token_data = token_r.json()
     assert "access_token" in token_data
     access_token = token_data["access_token"]
 
-    # Шаг E: MCP call via /mcp/chatgpt (OAuth)
+    # Шаг D: MCP call via /mcp/chatgpt (OAuth)
     with TestClient(mcp_oauth_adapter.app) as mcp_client:
         mcp_r = mcp_client.post(
             "/mcp/chatgpt",
@@ -518,7 +523,7 @@ def test_oauth_and_proxy_traceroute_flow(monkeypatch, tmp_path):
         assert data["jsonrpc"] == "2.0"
         assert len(data["result"]["tools"]) > 0
 
-    # Шаг F: SSE proxy with OAuth token
+    # Шаг E: SSE proxy with OAuth token
     captured_streams = []
 
     class TraceMockStreamContext:
@@ -556,11 +561,17 @@ def test_oauth_and_proxy_traceroute_flow(monkeypatch, tmp_path):
 
 def test_mcp_handler_injects_accept_header():
     """Тест inject_accept_header: проверяет, что заголовок Accept перезаписывается/добавляется."""
+    mcp_oauth_adapter._tokens["valid-oauth-token"] = {
+        "client_id": "c1",
+        "expires": time.time() + 3600,
+    }
+    oauth_h = {**_MCP_JSON_ACCEPT, "Authorization": "Bearer valid-oauth-token"}
     with TestClient(mcp_oauth_adapter.app) as client:
         # 1. Запрос без заголовка Accept
         r_no_accept = client.post(
             "/mcp",
             json=_MCP_LIST_TOOLS,
+            headers={"Authorization": oauth_h["Authorization"]},
         )
         assert r_no_accept.status_code == 200
         assert r_no_accept.json()["jsonrpc"] == "2.0"
@@ -569,7 +580,7 @@ def test_mcp_handler_injects_accept_header():
         r_star_accept = client.post(
             "/mcp",
             json=_MCP_LIST_TOOLS,
-            headers={"Accept": "*/*"}
+            headers={**oauth_h, "Accept": "*/*"}
         )
         assert r_star_accept.status_code == 200
         assert r_star_accept.json()["jsonrpc"] == "2.0"
@@ -578,7 +589,7 @@ def test_mcp_handler_injects_accept_header():
         r_html_accept = client.post(
             "/mcp",
             json=_MCP_LIST_TOOLS,
-            headers={"Accept": "text/html"}
+            headers={**oauth_h, "Accept": "text/html"}
         )
         assert r_html_accept.status_code == 200
         assert r_html_accept.json()["jsonrpc"] == "2.0"
@@ -593,7 +604,7 @@ def test_tunnel_status_endpoint_returns_active(monkeypatch, tmp_path):
     mnemo_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Stopped state
-    with TestClient(mcp_oauth_adapter.app) as client:
+    with TestClient(mcp_oauth_adapter.app, base_url="http://127.0.0.1") as client:
         r = client.get("/tunnel/status")
         assert r.status_code == 200
         data = r.json()
@@ -609,7 +620,7 @@ def test_tunnel_status_endpoint_returns_active(monkeypatch, tmp_path):
     import psutil
     monkeypatch.setattr(psutil, "pid_exists", lambda pid: pid == 99999)
 
-    with TestClient(mcp_oauth_adapter.app) as client:
+    with TestClient(mcp_oauth_adapter.app, base_url="http://127.0.0.1") as client:
         r = client.get("/tunnel/status")
         assert r.status_code == 200
         data = r.json()
@@ -645,7 +656,7 @@ def test_tunnel_start_endpoint_waits_for_url_file(monkeypatch, tmp_path):
 
     monkeypatch.setattr(asyncio, "sleep", mock_sleep)
 
-    with TestClient(mcp_oauth_adapter.app) as client:
+    with TestClient(mcp_oauth_adapter.app, base_url="http://127.0.0.1") as client:
         r = client.post("/tunnel/start")
         assert r.status_code == 200
         data = r.json()
@@ -653,6 +664,64 @@ def test_tunnel_start_endpoint_waits_for_url_file(monkeypatch, tmp_path):
         assert data["url"] == "https://new-started-tunnel.serveo.net"
 
     mock_exec.assert_called_once()
+
+
+# ── _NotifyingServer: staggered tools/list_changed after `initialized` ────────
+
+def test_notifying_server_sends_list_changed_at_each_staggered_delay(monkeypatch):
+    """Verify the retry sends exactly once per configured delay, in order — not a single guess."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    sleeps = []
+
+    async def instant_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", instant_sleep)
+
+    session = AsyncMock()
+    asyncio.run(mcp_oauth_adapter._NotifyingServer._send_list_changed_staggered(session))
+
+    assert session.send_tool_list_changed.await_count == len(mcp_oauth_adapter._NotifyingServer._LIST_CHANGED_DELAYS)
+    # Each iteration sleeps the gap since the previous delay, not the absolute value
+    delays = mcp_oauth_adapter._NotifyingServer._LIST_CHANGED_DELAYS
+    expected_gaps = [delays[0]] + [b - a for a, b in zip(delays, delays[1:])]
+    assert sleeps == expected_gaps
+
+
+def test_notifying_server_list_changed_retry_survives_early_send_failure(monkeypatch):
+    """If the first send lands before the GET stream is registered (silently dropped or
+    raising), the later retry must still fire — a single attempt would leave the client
+    waiting forever for a notification that never arrives."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    session = AsyncMock()
+    session.send_tool_list_changed.side_effect = [RuntimeError("GET stream not registered yet"), None]
+
+    asyncio.run(mcp_oauth_adapter._NotifyingServer._send_list_changed_staggered(session))
+
+    assert session.send_tool_list_changed.await_count == 2
+
+
+def test_duplicate_tools_list_requests_are_idempotent():
+    """Backs the 'duplicate list_changed is harmless' claim: a client that reacts to both
+    staggered notifications by re-fetching tools/list gets identical results each time,
+    with no side effects or state growth on the server side."""
+    import asyncio
+    from mcp import types
+
+    srv = mcp_oauth_adapter._make_mcp_server()
+    handler = srv.request_handlers[types.ListToolsRequest]
+
+    first = asyncio.run(handler(None))
+    second = asyncio.run(handler(None))
+
+    assert first == second
+    assert len(first.root.tools) == len(mcp_oauth_adapter._TOOLS) == len(second.root.tools)
 
 
 

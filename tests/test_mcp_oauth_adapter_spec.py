@@ -26,7 +26,7 @@ OAUTH_TOKEN   = "test-oauth-token-abc"
 
 @pytest.fixture(autouse=True)
 def patch_tokens(monkeypatch):
-    monkeypatch.setattr("mnemostroma.integration.mcp_oauth_adapter.TOKEN", TOKEN_VALUE)
+    monkeypatch.setattr("mnemostroma.integration.mcp_oauth_adapter.get_or_create_tunnel_token", lambda: TOKEN_VALUE)
 
 @pytest.fixture(autouse=True)
 def patch_ipc(monkeypatch):
@@ -104,22 +104,34 @@ class TestLifespanSessionManager:
         with TestClient(app):
             mock_sm.run.assert_called_once()
 
-    def test_sm_run_not_called_per_request(self, app, mock_sm, client, bearer_headers):
+    def test_sm_run_not_called_per_request(self, app, mock_sm, oauth_headers):
         """sm.run() не вызывается при каждом запросе к /mcp."""
-        with TestClient(app) as c:
+        with (
+            patch(
+                "mnemostroma.integration.mcp_oauth_adapter._validate_oauth_token",
+                return_value=True,
+            ),
+            TestClient(app) as c,
+        ):
             run_count_before = mock_sm.run.call_count
-            c.post("/mcp", headers=bearer_headers, json={})
-            c.post("/mcp", headers=bearer_headers, json={})
-            c.post("/mcp", headers=bearer_headers, json={})
+            c.post("/mcp", headers=oauth_headers, json={})
+            c.post("/mcp", headers=oauth_headers, json={})
+            c.post("/mcp", headers=oauth_headers, json={})
             # run() вызван только при старте, не 3 дополнительных раза
             assert mock_sm.run.call_count == run_count_before
 
-    def test_sm_handle_request_uses_app_state(self, app, mock_sm):
+    def test_sm_handle_request_uses_app_state(self, app, mock_sm, oauth_headers):
         """handle_mcp читает SM из app.state, а не создаёт новый."""
-        with TestClient(app) as c:
-            c.post("/mcp", json={})
-            # SM из app.state должен быть вызван
-            mock_sm.handle_request.assert_called()
+        with (
+            patch(
+                "mnemostroma.integration.mcp_oauth_adapter._validate_oauth_token",
+                return_value=True,
+            ),
+            TestClient(app) as c,
+        ):
+            c.post("/mcp", headers=oauth_headers, json={})
+        # SM из app.state должен быть вызван
+        mock_sm.handle_request.assert_called()
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -128,22 +140,31 @@ class TestLifespanSessionManager:
 
 class TestAuthSelectorPerRoute:
 
-    # ── /mcp (Perplexity — no auth) ──────────────────────────────────
+    # ── /mcp (Perplexity — OAuth, SPEC v1.0) ─────────────────────────
 
-    def test_mcp_no_auth_passes(self, client):
-        """Perplexity: GET /mcp без токена → не 401."""
+    def test_mcp_no_auth_rejected(self, client):
+        """Perplexity: GET /mcp без токена → 401 (маршрут OAuth)."""
         response = client.get("/mcp")
-        assert response.status_code != 401
+        assert response.status_code == 401
 
-    def test_mcp_with_bearer_also_passes(self, client, bearer_headers):
-        """Bearer токен на /mcp тоже принимается."""
+    def test_mcp_with_bearer_rejected(self, client, bearer_headers):
+        """Bearer-токен на /mcp больше не валиден (только OAuth)."""
         response = client.post("/mcp", headers=bearer_headers, json={})
+        assert response.status_code == 401
+
+    def test_mcp_oauth_passes(self, client, oauth_headers):
+        """Perplexity: /mcp с валидным OAuth-токеном → не 401."""
+        with patch(
+            "mnemostroma.integration.mcp_oauth_adapter._validate_oauth_token",
+            return_value=True,
+        ):
+            response = client.post("/mcp", headers=oauth_headers, json={})
         assert response.status_code != 401
 
-    def test_mcp_delete_no_auth_passes(self, client):
-        """DELETE /mcp без auth → не 401."""
+    def test_mcp_delete_no_auth_rejected(self, client):
+        """DELETE /mcp без auth → 401."""
         response = client.delete("/mcp")
-        assert response.status_code != 401
+        assert response.status_code == 401
 
     # ── /sse (Claude — OAuth или Bearer) ─────────────────────────────
 
@@ -215,9 +236,18 @@ class TestAuthSelectorPerRoute:
         response = client.post("/mcp/chatgpt", json={})
         assert response.status_code == 401
 
-    def test_chatgpt_bearer_passes(self, client, bearer_headers):
-        """ChatGPT: POST /mcp/chatgpt с Bearer → не 401."""
+    def test_chatgpt_bearer_rejected(self, client, bearer_headers):
+        """ChatGPT: Bearer больше не валиден — только OAuth (SPEC v1.0)."""
         response = client.post("/mcp/chatgpt", headers=bearer_headers, json={})
+        assert response.status_code == 401
+
+    def test_chatgpt_oauth_passes(self, client, oauth_headers):
+        """ChatGPT: POST /mcp/chatgpt с валидным OAuth-токеном → не 401."""
+        with patch(
+            "mnemostroma.integration.mcp_oauth_adapter._validate_oauth_token",
+            return_value=True,
+        ):
+            response = client.post("/mcp/chatgpt", headers=oauth_headers, json={})
         assert response.status_code != 401
 
 
@@ -227,22 +257,26 @@ class TestAuthSelectorPerRoute:
 
 class TestCrossRouteIsolation:
 
-    def test_sse_auth_change_does_not_affect_mcp(self, app, mock_sm):
+    def test_sse_auth_change_does_not_affect_mcp(self, app, mock_sm, oauth_headers):
         """
         REGRESSION: фикс /sse (добавление OAuth) не меняет поведение /mcp.
         Воспроизводит баг bb7908c где изменение SSE сломало Perplexity /mcp.
         """
         with TestClient(app) as c:
-            # /mcp работает без auth (Perplexity)
+            # /mcp теперь OAuth (Perplexity SPEC v1.0)
             r1 = c.get("/mcp")
-            assert r1.status_code != 401, "/mcp должен работать без auth"
+            assert r1.status_code == 401, "/mcp без auth → 401"
 
             # /sse требует auth
             r2 = c.get("/sse")
             assert r2.status_code == 401, "/sse без auth должен давать 401"
 
-            # После запроса к /sse — /mcp всё ещё работает без auth
-            r3 = c.get("/mcp")
+            # После запроса к /sse — /mcp с OAuth по-прежнему работает
+            with patch(
+                "mnemostroma.integration.mcp_oauth_adapter._validate_oauth_token",
+                return_value=True,
+            ):
+                r3 = c.get("/mcp", headers=oauth_headers)
             assert r3.status_code != 401, \
                 "REGRESSION: /sse auth не должен влиять на /mcp"
 
@@ -252,17 +286,17 @@ class TestCrossRouteIsolation:
             # Неудачный запрос к /messages/
             c.post("/messages/", json={})  # 401
 
-            # /mcp должен работать
+            # /mcp — стабильно 401 без auth (маршрут OAuth)
             r = c.get("/mcp")
-            assert r.status_code != 401
+            assert r.status_code == 401
 
     def test_grok_auth_does_not_affect_perplexity(self, app, mock_sm):
         """Отклонённый Grok запрос не влияет на Perplexity /mcp."""
         with TestClient(app) as c:
             c.get("/mcp/grok")  # 401 — нет Bearer
 
-            r = c.get("/mcp")  # Perplexity — no auth
-            assert r.status_code != 401
+            r = c.get("/mcp")  # Perplexity — OAuth, без токена → 401
+            assert r.status_code == 401
 
     def test_concurrent_routes_independent(self, app, mock_sm):
         """Несколько маршрутов работают независимо в одном app."""
@@ -274,7 +308,7 @@ class TestCrossRouteIsolation:
                 "health_no_auth": c.get("/health").status_code,
             }
 
-        assert results["mcp_no_auth"]    != 401   # Perplexity
+        assert results["mcp_no_auth"]    == 401   # Perplexity — OAuth (SPEC v1.0)
         assert results["sse_no_auth"]    == 401   # Claude
         assert results["grok_no_auth"]   == 401   # Grok
         assert results["health_no_auth"] == 200   # health всегда открыт
@@ -372,6 +406,25 @@ class TestAuthSelectorUnit:
         request = self._make_request(query_params={"token": TOKEN_VALUE})
         assert selector._check(request) is True
 
+    def test_api_key_mode_absent_rejected(self):
+        """API_KEY: absent ?api_key= → ЗАКРЫТО (SPEC perplexity v1.0, Fix 1)."""
+        from mnemostroma.integration.mcp_oauth_adapter import AuthMode, AuthSelector
+        selector = AuthSelector([AuthMode.API_KEY])
+        request = self._make_request()
+        assert selector._check(request) is False
+
+    def test_api_key_mode_valid_query_passes(self):
+        from mnemostroma.integration.mcp_oauth_adapter import AuthMode, AuthSelector
+        selector = AuthSelector([AuthMode.API_KEY])
+        request = self._make_request(query_params={"api_key": TOKEN_VALUE})
+        assert selector._check(request) is True
+
+    def test_api_key_mode_valid_header_passes(self):
+        from mnemostroma.integration.mcp_oauth_adapter import AuthMode, AuthSelector
+        selector = AuthSelector([AuthMode.API_KEY])
+        request = self._make_request(headers={"api-key": TOKEN_VALUE})
+        assert selector._check(request) is True
+
     def test_oauth_mode_with_valid_token(self):
         from mnemostroma.integration.mcp_oauth_adapter import AuthSelector, AuthMode
         with patch(
@@ -429,12 +482,13 @@ class TestServiceRoutes:
         response = client.get("/health")
         assert response.status_code == 200
 
-    def test_mcp_config_no_auth_required(self, client, tmp_path, monkeypatch):
-        """GET /mcp-config → 200 без авторизации."""
+    def test_mcp_config_is_local_only(self, client, tmp_path, monkeypatch):
+        """GET /mcp-config → только прямой локальный запрос."""
         monkeypatch.setattr(
             "mnemostroma.integration.mcp_oauth_adapter._MNEMO_DIR", tmp_path
         )
-        response = client.get("/mcp-config")
+        assert client.get("/mcp-config").status_code == 403
+        response = client.get("/mcp-config", headers={"host": "127.0.0.1:8769"})
         assert response.status_code == 200
 
     def test_oauth_metadata_no_auth_required(self, client):
@@ -504,18 +558,28 @@ class TestRegressionBB7908C:
             # run() не должен был вызываться дополнительно
             assert mock_sm.run.call_count == run_calls_at_startup
 
-    def test_perplexity_works_after_startup(self, app, mock_sm):
+    def test_perplexity_works_after_startup(self, app, mock_sm, oauth_headers):
         """
         После startup lifespan SM готов.
-        Первый же запрос Perplexity к /mcp без auth должен работать.
+        Первый же запрос Perplexity к /mcp с OAuth должен работать.
         """
         with TestClient(app) as c:
-            response = c.get("/mcp")
+            with patch(
+                "mnemostroma.integration.mcp_oauth_adapter._validate_oauth_token",
+                return_value=True,
+            ):
+                response = c.get("/mcp", headers=oauth_headers)
             assert response.status_code != 401
             assert response.status_code != 500  # SM инициализирован
 
-    def test_sm_handle_request_called_on_mcp(self, app, mock_sm):
+    def test_sm_handle_request_called_on_mcp(self, app, mock_sm, oauth_headers):
         """sm.handle_request() вызван при запросе к /mcp."""
-        with TestClient(app) as c:
-            c.post("/mcp", json={})
+        with (
+            patch(
+                "mnemostroma.integration.mcp_oauth_adapter._validate_oauth_token",
+                return_value=True,
+            ),
+            TestClient(app) as c,
+        ):
+            c.post("/mcp", headers=oauth_headers, json={})
         mock_sm.handle_request.assert_called()

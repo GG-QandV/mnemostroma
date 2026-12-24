@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import pytest
-import json
-from pathlib import Path
-from mnemostroma.integration.mcp_sse_adapter import _check_auth, handle_mcp_config, TOKEN
+from starlette.testclient import TestClient
+from mnemostroma.integration.mcp_sse_adapter import _check_auth, make_observe_app
+from mnemostroma.integration.common import TOKEN
 
 class MockRequest:
     def __init__(self, headers=None, query_params=None):
@@ -29,22 +29,25 @@ def test_check_auth_empty():
     req = MockRequest()
     assert _check_auth(req) is False
 
-@pytest.mark.asyncio
-async def test_mcp_config_no_serveo(monkeypatch):
+def test_mcp_config_no_serveo(monkeypatch):
     monkeypatch.setattr("mnemostroma.integration.tunnel.state.get_tunnel_url", lambda: None)
-    response = await handle_mcp_config(None)
-    data = json.loads(response.body.decode("utf-8"))
+    app = make_observe_app()
+    client = TestClient(app, base_url="http://127.0.0.1")
+    response = client.get("/mcp-config")
+    assert response.status_code == 200
+    data = response.json()
     
     assert data["public_url"] is None
     assert f"token={TOKEN}" in data["local_url"]
     assert "127.0.0.1:8765" in data["local_url"]
 
-@pytest.mark.asyncio
-async def test_mcp_config_with_serveo(monkeypatch):
+def test_mcp_config_with_serveo(monkeypatch):
     monkeypatch.setattr("mnemostroma.integration.tunnel.state.get_tunnel_url", lambda: "https://xyz.serveo.net")
-    
-    response = await handle_mcp_config(None)
-    data = json.loads(response.body.decode("utf-8"))
+    app = make_observe_app()
+    client = TestClient(app, base_url="http://127.0.0.1")
+    response = client.get("/mcp-config")
+    assert response.status_code == 200
+    data = response.json()
     
     assert data["public_url"] == f"https://xyz.serveo.net/sse?token={TOKEN}"
     assert f"token={TOKEN}" in data["local_url"]

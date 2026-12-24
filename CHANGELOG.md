@@ -1,3 +1,14 @@
+## Unreleased
+
+### Security — update recommended for anyone running the tunnel or the extension adapter
+- **fix(oauth)**: `/authorize` now shows a consent page. A code is issued only after you enter the
+  secret from `~/.mnemostroma/oauth_consent_secret` (created on first use). Reconnect OAuth clients.
+- **fix(http)**: the observe adapter (port 8766), `/mcp-config` and `/tunnel/*` accept only direct
+  local requests; web origins and forwarded requests get 403.
+- **fix(tunnel)**: the connection banner no longer prints the bearer token.
+- After updating, rotate your tokens: stop Mnemostroma, delete `~/.mnemostroma/sse_token` and
+  `~/.mnemostroma/tunnel_token`, start it again and update your clients.
+
 ## 2.6.6 — 2026-12-02
 
 ### Security

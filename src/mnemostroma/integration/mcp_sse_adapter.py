@@ -37,6 +37,8 @@ _TOKEN_PATH = _MNEMO_DIR / "sse_token"
 from .common import (
     OBSERVE_TOKEN,
     TOKEN,
+    EXTENSION_ORIGIN_REGEX,
+    LocalOwnerMiddleware,
     PrivateNetworkAccessMiddleware,
     check_localhost,
     safe_ipc_call,
@@ -203,8 +205,10 @@ def make_observe_app(conductor=None):
             Route("/tunnel/stop",   endpoint=handle_tunnel_stop,   methods=["POST"]),
         ],
         middleware=[
+            Middleware(LocalOwnerMiddleware),
             Middleware(PrivateNetworkAccessMiddleware),
-            Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]),
+            Middleware(CORSMiddleware, allow_origin_regex=EXTENSION_ORIGIN_REGEX,
+                       allow_methods=["*"], allow_headers=["*"]),
         ]
     )
 

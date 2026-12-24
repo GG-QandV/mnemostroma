@@ -3,6 +3,7 @@ import asyncio
 import itertools
 import json
 import logging
+import re
 import os
 import secrets
 import sys
@@ -10,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
@@ -68,6 +70,39 @@ def check_localhost(request: Request) -> bool:
         return False
     host: str = normalize_host(client.host)
     return host in ("127.0.0.1", "localhost", "::1")
+
+# ── Local owner guard ──────────────────────────────────────────────────
+# The loopback address alone proves nothing: web pages in the owner's browser
+# reach it, and so does every request a tunnel forwards from the internet.
+EXTENSION_ORIGIN_REGEX = r"^(chrome|moz|safari-web)-extension://.+$"
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+_FORWARDING_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-real-ip",
+                       "cf-connecting-ip", "forwarded")
+
+def is_local_owner_request(headers: Any) -> bool:
+    """True only for a direct local call: extension, tray, CLI — not a web page or tunnel."""
+    host = headers.get("host", "")
+    name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+    if name not in _LOCAL_HOSTS:
+        return False
+    if any(headers.get(h) for h in _FORWARDING_HEADERS):
+        return False
+    origin = headers.get("origin")
+    return origin is None or re.match(EXTENSION_ORIGIN_REGEX, origin) is not None
+
+
+class LocalOwnerMiddleware:
+    """Reject everything that is not a direct local call. Must be the outermost layer."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "http" and not is_local_owner_request(Headers(scope=scope)):
+            await Response("Forbidden", status_code=403)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
 
 # ── Private Network Access (PNA) Middleware ────────────────────────────
 
