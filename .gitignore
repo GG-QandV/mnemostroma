@@ -87,3 +87,6 @@ release/*.exe
 identify_leak.py
 issue_build.py
 scp_to_windows.py
+
+# local MCP client config, holds an access token
+.mcp.json
