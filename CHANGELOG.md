@@ -1,3 +1,10 @@
+## 2.6.9 — 2026-12-25
+
+### Fixed
+- **fix(integration)**: the tunnel keepalive timer is part of the package again. In 2.6.8
+  `mnemostroma service install` after a pip install reported "Service installation failed" and
+  exited with code 1, although the four core services were installed.
+
 ## 2.6.8 — 2026-12-25
 
 Security and reliability release. Updating is recommended for everyone, and strongly for anyone

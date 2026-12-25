@@ -1,6 +1,6 @@
 [project]
 name = "mnemostroma"
-version = "2.6.8"
+version = "2.6.9"
 description = "Autonomous memory layer for AI agents — offline, RAM-first, no cloud"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -93,6 +93,7 @@ mnemostroma = [
     "models_manifest.json",
     "py.typed",
     "service_templates/linux/*.service",
+    "service_templates/linux/*.timer",
     "extension/**/*",
 ]
 
@@ -128,4 +129,4 @@ forbidden_modules = [
 ]
 
 [tool.mnemostroma]
-previous_version = "2.6.8"
+previous_version = "2.6.9"

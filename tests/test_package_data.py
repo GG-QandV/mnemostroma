@@ -1,6 +1,8 @@
-import pytest
-from pathlib import Path
 import json
+import tomllib
+from pathlib import Path
+
+import pytest
 import mnemostroma
 
 def test_package_data_presence():
@@ -39,3 +41,20 @@ def test_extension_manifest_valid():
     assert manifest.get("manifest_version") == 3
     assert "name" in manifest
     assert "permissions" in manifest
+
+
+# Files the code reads at run time must be in the wheel, not only in the repository.
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / "src" / "mnemostroma"
+
+
+def _packaged() -> set[Path]:
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    globs = config["tool"]["setuptools"]["package-data"]["mnemostroma"]
+    return {path for pattern in globs for path in PACKAGE.glob(pattern) if path.is_file()}
+
+
+def test_every_systemd_template_is_packaged():
+    templates = {p for p in (PACKAGE / "service_templates").rglob("mnemostroma-*") if p.is_file()}
+    assert any(p.suffix == ".timer" for p in templates)
+    assert templates - _packaged() == set()
