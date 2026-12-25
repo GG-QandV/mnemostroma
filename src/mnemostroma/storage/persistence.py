@@ -195,6 +195,16 @@ class PersistenceLayer:
         """Persist a session's chunk vectors, replacing whatever was there."""
         await self._db.save_chunk_vectors(session_id, vectors, dim, model_version)
 
+    async def save_session_summary(
+        self, session_id: str, summary: str, coverage: float, anchor_count: int, ts: int
+    ) -> None:
+        """Store the summary of a session, one per session."""
+        await self._db.save_session_summary(session_id, summary, coverage, anchor_count, ts)
+
+    async def get_last_session_summary(self) -> dict | None:
+        """The newest stored session summary, or None."""
+        return await self._db.get_last_session_summary()
+
     async def get_all_content_embeddings(self, expected_dim: int) -> list[Any]:
         """Load all content embeddings for content_index hydration."""
         return await self._db.get_all_content_embeddings(expected_dim)

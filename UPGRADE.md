@@ -1,4 +1,4 @@
-## Upgrading to v2.6.9 (Current)
+## Upgrading to v2.6.10 (Current)
 
 ### What changed for you
 
@@ -18,8 +18,8 @@ Back up first, then update the package and the service files:
 ```bash
 mnemostroma tunnel stop
 mnemostroma off
-cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.9
-~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.9"
+cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.10
+~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.10"
 mnemostroma service install     # keeps a .bak of unit files that differ
 mnemostroma on
 mnemostroma status

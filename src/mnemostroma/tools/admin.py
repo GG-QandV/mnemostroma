@@ -428,7 +428,9 @@ async def ctx_bridge(
 
     Returns:
         Dict with: intent_summary, active_variables, last_decisions,
-                   open_issues, urgency_active, ram_sessions
+                   open_issues, urgency_active, ram_sessions,
+                   last_session_summary (session_id, created_at, summary) if
+                   an idle period has already produced one
                    (+ handoff_saved / handoff_error when writing).
     """
     sessions = sorted(ctx.ram_index.values(), key=lambda x: x.created_at, reverse=True)
@@ -463,6 +465,16 @@ async def ctx_bridge(
         "urgency_active": urgency_active[:3],
         "ram_sessions": len(ctx.ram_index),
     }
+
+    persistence = getattr(ctx, "persistence", None)
+    if persistence is not None:
+        try:
+            last_summary = await persistence.get_last_session_summary()
+        except Exception as e:  # the rest of the packet is still useful
+            logger.warning("ctx_bridge: last session summary not read: %s", e)
+        else:
+            if last_summary:
+                result["last_session_summary"] = last_summary
 
     # Write path (the route is documented as the single write-capable one —
     # http_read_adapter.py:39): persist the agent's handoff, visible in the

@@ -184,6 +184,17 @@ CREATE TABLE IF NOT EXISTS session_chunk_vectors (
 );
 """
 
+# What the last idle period left about a session; one row per session.
+SCHEMA_SESSION_SUMMARIES = """
+CREATE TABLE IF NOT EXISTS session_summaries (
+    session_id    TEXT    PRIMARY KEY,
+    created_at    INTEGER NOT NULL,
+    summary       TEXT    NOT NULL,
+    coverage      REAL    NOT NULL,
+    anchor_count  INTEGER NOT NULL
+);
+"""
+
 INDICES_CHUNK_VECTORS = [
     "CREATE INDEX IF NOT EXISTS idx_chunkvec_sid ON session_chunk_vectors(session_id);",
 ]
@@ -199,6 +210,7 @@ ALL_SCHEMAS = [
     SCHEMA_SESSION_STEPS,
     SCHEMA_EXPERIENCE_VECTORS,
     SCHEMA_SESSION_CHUNK_VECTORS,
+    SCHEMA_SESSION_SUMMARIES,
 ]
 
 # Created after the migrations: an old table may still lack an indexed column.

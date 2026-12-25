@@ -8,6 +8,7 @@ from typing import Any
 
 import aiosqlite
 
+from ..core.redact import mask_secrets
 from ..memory.session_index import RawObservation, embedding_model_key
 from .schemas import ALL_INDICES, ALL_SCHEMAS, SESSION_WORDS, SESSION_WORDS_TRIGGERS
 
@@ -493,6 +494,9 @@ class DatabaseManager:
             # answer searches for a session that no longer exists.
             await self.db.execute(
                 "DELETE FROM session_chunk_vectors WHERE session_id = ?", (session_id,)
+            )
+            await self.db.execute(
+                "DELETE FROM session_summaries WHERE session_id = ?", (session_id,)
             )
             await self.db.commit()
             logger.info(f"Session {session_id} deleted from SQLite")
@@ -1427,6 +1431,31 @@ class DatabaseManager:
             await self.db.commit()
         except Exception as e:
             logger.error(f"delete_chunk_vectors failed for {session_id}: {e}")
+
+    async def save_session_summary(
+        self, session_id: str, summary: str, coverage: float, anchor_count: int, ts: int
+    ) -> None:
+        """Store the summary of a session; the same text again changes nothing."""
+        await self.db.execute(
+            """INSERT INTO session_summaries
+               (session_id, created_at, summary, coverage, anchor_count)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(session_id) DO UPDATE SET
+                   created_at = excluded.created_at, summary = excluded.summary,
+                   coverage = excluded.coverage, anchor_count = excluded.anchor_count
+               WHERE summary <> excluded.summary""",
+            (session_id, ts, mask_secrets(summary), coverage, anchor_count),
+        )
+        await self.db.commit()
+
+    async def get_last_session_summary(self) -> dict | None:
+        """The newest stored summary, or None."""
+        async with self.db.execute(
+            "SELECT session_id, created_at, summary FROM session_summaries "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
+        ) as cursor:
+            row = await cursor.fetchone()
+        return dict(zip(("session_id", "created_at", "summary"), row)) if row else None
 
     async def insert_experience_vector(self, tag: str, charge: str,
                                        vec: bytes, dim: int, w0: float,

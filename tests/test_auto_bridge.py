@@ -36,6 +36,7 @@ def test_cooldown_guard():
         with patch.object(worker, "_generate_bridge", new_callable=AsyncMock) as mock_gen:
             mock_gen.return_value = "Bridge text"
             ctx.ram_index = {session_id: MagicMock()}
+            ctx.persistence.save_session_summary = AsyncMock()
             worker._collect_session_anchors = MagicMock(return_value=[])
             
             with patch("mnemostroma.storage.log_writer.log_event", new_callable=AsyncMock):

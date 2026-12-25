@@ -330,7 +330,7 @@ class AutoBridgeWorker:
     """Idle-triggered automatic context bridge generator.
 
     Fires when Dreamer detects idle state AND a session exists in RAM.
-    Generates a bridge summary and persists it via log_event().
+    Generates a bridge summary and stores it in session_summaries.
     Protects against: duplicates (cooldown), LLM failure (fallback),
     race conditions (asyncio.shield), empty sessions (guard).
     """
@@ -370,7 +370,7 @@ class AutoBridgeWorker:
 
     async def _try_bridge(self) -> None:
         """Attempt to generate bridge for current session if cooldown passed."""
-        # 1. Get current session_id from ctx._current_session_file or ram_index latest
+        # 1. The session observed last
         session_id = self._get_active_session_id()
         if not session_id:
             return
@@ -394,8 +394,14 @@ class AutoBridgeWorker:
         # 6. Compute coverage score
         coverage = self._compute_coverage(bridge_text, anchors)
 
-        # 7. Persist via log_event — asyncio.shield protects from cancellation
+        # 7. Persist — asyncio.shield protects from cancellation. The database is the
+        # store: the public build has no internal event log.
+        if not self._ctx.persistence:
+            return
         quality = "LOW" if coverage < 0.5 else "OK"
+        await asyncio.shield(self._ctx.persistence.save_session_summary(
+            session_id, bridge_text, round(coverage, 3), len(anchors), int(now)
+        ))
 
         # 8. Update cooldown
         self._last_bridge[session_id] = now
@@ -406,14 +412,13 @@ class AutoBridgeWorker:
         )
 
     def _get_active_session_id(self) -> str | None:
-        """Read from ~/.mnemostroma/current_session file (written by Observer)."""
-        from pathlib import Path
-        p = Path.home() / ".mnemostroma" / "current_session"
-        try:
-            sid = p.read_text(encoding="utf-8").strip()
-            return sid if sid else None
-        except Exception:
-            return None
+        """The session observed last.
+
+        Not ~/.mnemostroma/current_session: it often holds a passthrough-<date> name that
+        is no session. Handoffs written by ctx_bridge are summaries already.
+        """
+        work = [sb for sid, sb in self._ctx.ram_index.items() if not sid.startswith("bridge-")]
+        return sorted(work, key=lambda sb: sb.created_at)[-1].session_id if work else None
 
     def _collect_session_anchors(self, session_id: str) -> list[str]:
         """Return text representations of anchors linked to session_id."""

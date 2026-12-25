@@ -1,3 +1,13 @@
+## 2.6.10 — 2026-12-25
+
+### Fixed
+- **fix(dreamer)**: the automatic session summary is really created and stored. It looked for a
+  session name that did not exist and kept its result only in internal logs, which the public
+  build does not have. Summaries are now in the `session_summaries` table, one per session.
+
+### Added
+- **feat(tools)**: `ctx_bridge` returns the newest summary as `last_session_summary`.
+
 ## 2.6.9 — 2026-12-25
 
 ### Fixed
