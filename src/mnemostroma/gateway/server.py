@@ -12,12 +12,7 @@ from fastapi import FastAPI, HTTPException, Request
 from starlette.responses import StreamingResponse
 
 from mnemostroma.gateway.config import GatewayConfig
-from mnemostroma.gateway.errors import (
-    GatewayConfigError,
-    GatewayStartupError,
-    InvalidClientIdError,
-    ModelNotFoundError,
-)
+from mnemostroma.gateway.errors import GatewayStartupError, ModelNotFoundError
 from mnemostroma.gateway.memory_injector import MemoryInjector
 from mnemostroma.gateway.models import MemoryPolicy, UpstreamTarget
 from mnemostroma.gateway.observer_bridge import ObserverBridge
@@ -71,8 +66,7 @@ class GatewayServer:
             return {"status": "ready"}
 
         @app.get("/v1/models")
-        async def list_models(request: Request) -> dict:
-            self._check_auth(request)
+        async def list_models() -> dict:
             routes = self._model_router.all_routes() if self._model_router else {}
             return {
                 "object": "list",
@@ -91,17 +85,53 @@ class GatewayServer:
                     logger.warning("max concurrent streams reached (%d)", self._config.limits.max_concurrent_streams)
                     raise HTTPException(status_code=503, detail="too many concurrent requests")
                 await sem.acquire()
-            # Every exit path releases the slot; a streaming response takes over ownership.
-            release = sem is not None
+            content_length = request.headers.get("content-length")
+            if content_length and int(content_length) > self._config.limits.max_request_bytes:
+                if sem: sem.release()
+                logger.warning("request body too large: %s bytes (max %d)", content_length, self._config.limits.max_request_bytes)
+                raise HTTPException(status_code=413, detail="request body too large")
             try:
-                response = await self._handle_chat(request)
-                if release and isinstance(response, StreamingResponse):
-                    release = False
-                    return _release_on_done(response, sem)
-                return response
-            finally:
-                if release:
-                    sem.release()
+                body = await request.json()
+            except Exception:
+                if sem: sem.release()
+                raise
+            requested_model = body.get("model", "")
+            if not requested_model or not isinstance(requested_model, str):
+                if sem: sem.release()
+                raise HTTPException(status_code=400, detail="field 'model' is required and must be a non-empty string")
+            if len(requested_model) > self._config.limits.max_model_len:
+                if sem: sem.release()
+                logger.warning("request validation: model name too long (%d chars, max %d)", len(requested_model), self._config.limits.max_model_len)
+                raise HTTPException(status_code=400, detail=f"model name too long (max {self._config.limits.max_model_len})")
+            messages = body.get("messages", [])
+            if len(messages) > self._config.limits.max_messages:
+                if sem: sem.release()
+                logger.warning("request validation: too many messages (%d, max %d)", len(messages), self._config.limits.max_messages)
+                raise HTTPException(status_code=400, detail=f"too many messages (max {self._config.limits.max_messages})")
+            try:
+                route = self._model_router.resolve(requested_model)
+            except ModelNotFoundError:
+                if sem: sem.release()
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"model '{requested_model}' is not registered on any enabled provider",
+                )
+            facade = self._facades.get(route.provider_id)
+            if facade is None:
+                if sem: sem.release()
+                raise HTTPException(
+                    status_code=501,
+                    detail=f"protocol '{route.protocol}' facade not implemented",
+                )
+            try:
+                response = await facade.handle_chat_completions(request, upstream_model=route.upstream_model)
+            except Exception:
+                if sem: sem.release()
+                raise
+            if isinstance(response, StreamingResponse):
+                return _release_on_done(response, sem) if sem else response
+            if sem: sem.release()
+            return response
 
         # Native protocol facades — path-based per ADR-005
         @app.post("/anthropic/v1/messages")
@@ -115,68 +145,6 @@ class GatewayServer:
             raise HTTPException(status_code=501, detail="gemini facade not implemented (R5 scope)")
 
         return app
-
-    async def _read_json_object(self, request: Request) -> dict:
-        """Read the body under the size limit (with or without Content-Length)."""
-        limit = self._config.limits.max_request_bytes
-        too_large = HTTPException(status_code=413, detail="request body too large")
-        content_length = request.headers.get("content-length")
-        if content_length and content_length.isdigit() and int(content_length) > limit:
-            logger.warning("request body too large: %s bytes (max %d)", content_length, limit)
-            raise too_large
-        buf = bytearray()
-        async for chunk in request.stream():
-            buf.extend(chunk)
-            if len(buf) > limit:
-                logger.warning("request body too large: over %d bytes", limit)
-                raise too_large
-        request._body = bytes(buf)  # lets the facade call request.json() again
-        try:
-            body = json.loads(request._body)
-        except (ValueError, RecursionError):
-            raise HTTPException(status_code=400, detail="request body is not valid JSON") from None
-        if not isinstance(body, dict):
-            raise HTTPException(status_code=400, detail="request body must be a JSON object")
-        return body
-
-    async def _handle_chat(self, request: Request) -> Any:
-        body = await self._read_json_object(request)
-        limits = self._config.limits
-        requested_model = body.get("model", "")
-        if not requested_model or not isinstance(requested_model, str):
-            raise HTTPException(status_code=400, detail="field 'model' is required and must be a non-empty string")
-        if len(requested_model) > limits.max_model_len:
-            logger.warning("request validation: model name too long (%d chars, max %d)", len(requested_model), limits.max_model_len)
-            raise HTTPException(status_code=400, detail=f"model name too long (max {limits.max_model_len})")
-        messages = body.get("messages", [])
-        if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
-            raise HTTPException(status_code=400, detail="field 'messages' must be a list of objects")
-        if len(messages) > limits.max_messages:
-            logger.warning("request validation: too many messages (%d, max %d)", len(messages), limits.max_messages)
-            raise HTTPException(status_code=400, detail=f"too many messages (max {limits.max_messages})")
-        try:
-            route = self._model_router.resolve(requested_model)
-        except ModelNotFoundError:
-            raise HTTPException(
-                status_code=404,
-                detail=f"model '{requested_model}' is not registered on any enabled provider",
-            ) from None
-        facade = self._facades.get(route.provider_id)
-        if facade is None:
-            raise HTTPException(
-                status_code=501,
-                detail=f"protocol '{route.protocol}' facade not implemented",
-            )
-        try:
-            return await facade.handle_chat_completions(request, upstream_model=route.upstream_model)
-        except HTTPException:
-            raise
-        except GatewayConfigError as e:
-            logger.error("gateway configuration error: %s", e)
-            raise HTTPException(status_code=502, detail="upstream is not configured") from None
-        except (InvalidClientIdError, AttributeError, KeyError, TypeError, ValueError) as e:
-            logger.warning("invalid chat request: %s: %s", type(e).__name__, e)
-            raise HTTPException(status_code=400, detail="invalid request") from None
 
     def _check_auth(self, request: Request) -> None:
         if self._config.auth_mode == "none":

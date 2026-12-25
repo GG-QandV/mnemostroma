@@ -28,16 +28,11 @@ from .common import (
     OBSERVE_TOKEN,
     TOKEN,
     EXTENSION_ORIGIN_REGEX,
-    LOCAL_CORS_ORIGIN_REGEX,
     LocalOwnerMiddleware,
     PrivateNetworkAccessMiddleware,
     check_localhost,
     safe_ipc_call,
-    observe_fields,
-    tool_failure,
-    tool_result_text,
 )
-from .body_limit import MIB, BodyLimitMiddleware
 
 # ── Tool list (keep in sync with mcp_stdio_adapter.py) ──────────────
 from .mcp_stdio_adapter import _TOOLS  # Reuse tools definition from stdio adapter
@@ -67,10 +62,15 @@ def _make_mcp_server(conductor=None) -> Server:
                 result = _serialize(raw)
             else:
                 result = await safe_ipc_call(name, arguments)
+            text = json.dumps(
+                result if isinstance(result, (dict, list)) else {"result": result},
+                default=str,
+                ensure_ascii=False,
+            )
+            return [TextContent(type="text", text=text)]
         except Exception as exc:
             logger.error(f"call_tool {name!r} failed: {exc}", exc_info=True)
-            raise tool_failure(exc) from None
-        return [TextContent(type="text", text=tool_result_text(result))]
+            return [TextContent(type="text", text=json.dumps({"error": str(exc)}))]
 
     return srv
 
@@ -138,17 +138,15 @@ async def handle_observe(request: Request):  # PATCH-2026-05-17
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
         data = await request.json()
-        session_id, text = observe_fields(data)
+        session_id = data.get("session_id")
+        text = data.get("text")
         if not session_id or not text:
             return JSONResponse({"error": "missing session_id or text"}, status_code=400)
         
         await safe_ipc_call("observe", {"session_id": session_id, "text": text})
         return JSONResponse({"ok": True})
-    except ValueError:
-        return JSONResponse({"error": "invalid JSON"}, status_code=400)
-    except Exception:
-        logger.error("observe failed", exc_info=True)
-        return JSONResponse({"error": "internal error"}, status_code=500)
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
 
 # ── Unified Runner ────────────────────────────────────────────────────
 
@@ -196,10 +194,8 @@ def make_mcp_app(conductor=None):
             Route("/mcp-config", endpoint=handle_mcp_config, methods=["GET"]),
         ],
         middleware=[
-            Middleware(BodyLimitMiddleware, max_bytes=8 * MIB),
             Middleware(PrivateNetworkAccessMiddleware),
-            Middleware(CORSMiddleware, allow_origin_regex=LOCAL_CORS_ORIGIN_REGEX,
-                       allow_methods=["*"], allow_headers=["*"]),
+            Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]),
         ]
     )
 
@@ -215,7 +211,6 @@ def make_observe_app():
         ],
         middleware=[
             Middleware(LocalOwnerMiddleware),
-            Middleware(BodyLimitMiddleware, max_bytes=8 * MIB),
             Middleware(PrivateNetworkAccessMiddleware),
             Middleware(CORSMiddleware, allow_origin_regex=EXTENSION_ORIGIN_REGEX,
                        allow_methods=["*"], allow_headers=["*"]),

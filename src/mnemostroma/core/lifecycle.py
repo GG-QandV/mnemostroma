@@ -6,31 +6,10 @@ import signal
 import sys
 from typing import TYPE_CHECKING
 
-import psutil
-
 if TYPE_CHECKING:
     from mnemostroma.conductor import Conductor
 
 logger = logging.getLogger(__name__)
-
-def _terminate_group_children() -> None:
-    """SIGTERM child processes that share our process group.
-
-    Signalling the whole group would also hit this process (re-entering the
-    handler) and unrelated siblings such as the parent shell's pipeline.
-    Detached children (own session) are left running on purpose.
-    """
-    try:
-        own_group = os.getpgrp()
-        for child in psutil.Process().children(recursive=True):
-            try:
-                if os.getpgid(child.pid) == own_group:
-                    child.terminate()
-            except (ProcessLookupError, PermissionError, OSError, psutil.Error):
-                continue
-    except psutil.Error:
-        pass
-
 
 def register_signal_handlers(conductor: "Conductor") -> None:
     """Register OS signal handlers for graceful shutdown and out-of-band commands."""
@@ -41,15 +20,13 @@ def register_signal_handlers(conductor: "Conductor") -> None:
 
     if sys.platform != "win32":
         # Unix: add_signal_handler works on SelectorEventLoop
-        shutting_down = False
-
         def handle_termination():
-            nonlocal shutting_down
-            if shutting_down:  # a repeated signal must not interrupt the flush
-                return
-            shutting_down = True
             logger.info("Graceful shutdown triggered via signal.")
-            _terminate_group_children()
+            # Kill the entire process group — catches any forked orphans
+            try:
+                os.killpg(os.getpgid(0), signal.SIGTERM)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
             if main_task:
                 main_task.cancel()
 

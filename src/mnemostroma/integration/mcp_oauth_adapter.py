@@ -33,12 +33,11 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 import httpx
 import uvicorn
-from mnemostroma.core.log_filters import quiet_uvicorn_shutdown, redact_query_secrets
-from mnemostroma.integration.body_limit import MIB, BodyLimitMiddleware
+from mnemostroma.core.log_filters import quiet_uvicorn_shutdown
 from mcp.server import NotificationOptions, Server as MCPServer
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server import Server
@@ -57,12 +56,7 @@ from starlette.routing import Route
 
 from mnemostroma.integration.tunnel.token import get_or_create_tunnel_token
 
-from .common import (
-    is_local_owner_request,
-    safe_ipc_call,
-    tool_failure,
-    tool_result_text,
-)
+from .common import is_local_owner_request, safe_ipc_call
 from .mcp_stdio_adapter import _TOOLS
 
 logger: logging.Logger = logging.getLogger("mnemostroma.integration.mcp_oauth_adapter")
@@ -75,30 +69,6 @@ _tokens:  dict[str, dict[str, Any]] = {}
 _pending: dict[str, dict[str, Any]] = {}
 PENDING_REQUEST_TTL_SEC: int = 300
 PENDING_REQUEST_LIMIT: int = 100
-PENDING_PER_CLIENT_LIMIT: int = 3
-
-
-class _RateLimit:
-    """At most `limit` events per `window` seconds, process-wide."""
-
-    def __init__(self, limit: int, window: float = 60.0) -> None:
-        self.limit, self.window = limit, window
-        self.events: list[float] = []
-
-    def exhausted(self) -> bool:
-        now = time.monotonic()
-        self.events = [t for t in self.events if now - t < self.window]
-        return len(self.events) >= self.limit
-
-    def allow(self) -> bool:
-        if self.exhausted():
-            return False
-        self.events.append(time.monotonic())
-        return True
-
-
-_register_limit = _RateLimit(20)
-_secret_failures = _RateLimit(10)
 
 # PATCH (C8, C11): TTL caps lowered per OAuth 2.1 hardening guidance.
 ACCESS_TOKEN_TTL_SEC: int = 1800          # was 3600
@@ -252,7 +222,7 @@ class RouteRegistry:
         for pattern, entry in snapshot.items():
             if "{" in pattern:
                 prefix = pattern.split("{")[0].rstrip("/")
-                if path == prefix or path.startswith(prefix + "/"):
+                if path.startswith(prefix):
                     return entry
         return None
 
@@ -291,8 +261,6 @@ class AuthSelector:
                 return True
             if mode == AuthMode.BEARER:
                 bearer = request.headers.get("Authorization", "")
-                if bearer[:7].lower() == "bearer ":
-                    bearer = "Bearer " + bearer[7:]
                 api_key_header = request.headers.get("api-key", "")
                 query_token = request.query_params.get("token", "")
                 api_key_param = request.query_params.get("api_key", "")
@@ -380,7 +348,7 @@ class OAuthTokenMiddleware:
         if scope["type"] == "http":
             headers = dict(scope.get("headers", []))
             auth = headers.get(b"authorization", b"").decode()
-            if auth[:7].lower() == "bearer ":
+            if auth.startswith("Bearer "):
                 scope["oauth_token"] = auth[7:]
         await self.app(scope, receive, send)
 
@@ -446,10 +414,14 @@ def _make_mcp_server() -> MCPServer:
     async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         try:
             result = await safe_ipc_call(name, arguments)
+            text = json.dumps(
+                result if isinstance(result, (dict, list)) else {"result": result},
+                default=str,
+                ensure_ascii=False,
+            )
+            return [TextContent(type="text", text=text)]
         except Exception as exc:
-            logger.error("call_tool %r failed: %s", name, exc)
-            raise tool_failure(exc) from None
-        return [TextContent(type="text", text=tool_result_text(result))]
+            return [TextContent(type="text", text=json.dumps({"error": str(exc)}))]
 
     return srv
 
@@ -577,41 +549,18 @@ async def register(request: Request) -> JSONResponse:
         data: dict[str, Any] = await request.json()
     except Exception:
         return JSONResponse({"error": "invalid_request"}, status_code=400)
-    if not isinstance(data, dict):
-        return JSONResponse({"error": "invalid_request"}, status_code=400)
-    redirect_uris = data.get("redirect_uris")
-    if not _valid_redirect_uris(redirect_uris):
-        return JSONResponse(
-            {"error": "invalid_redirect_uri", "error_description": "redirect_uris must be a list of absolute URIs"},
-            status_code=400,
-        )
-    if not _register_limit.allow():
-        return JSONResponse({"error": "too_many_requests"}, status_code=429)
-
-    auth_method = "none" if data.get("token_endpoint_auth_method") == "none" else "client_secret_post"
     client_id: str = secrets.token_urlsafe(16)
-    reply: dict[str, Any] = {
-        "client_id": client_id,
-        "redirect_uris": redirect_uris,
-        "token_endpoint_auth_method": auth_method,
+    client_secret: str = secrets.token_urlsafe(32)
+    _clients[client_id] = {
+        "client_secret": client_secret,
+        "redirect_uris": data.get("redirect_uris", []),
     }
-    _clients[client_id] = {"redirect_uris": list(redirect_uris)}
-    if auth_method == "client_secret_post":  # public clients rely on PKCE alone
-        _clients[client_id]["client_secret"] = reply["client_secret"] = secrets.token_urlsafe(32)
-    return JSONResponse(reply, status_code=201)
-
-
-def _valid_redirect_uris(value: Any) -> bool:
-    """A non-empty list of absolute URIs; schemes that run code in the browser are refused."""
-    if not isinstance(value, list) or not 0 < len(value) <= 10:
-        return False
-    for uri in value:
-        if not isinstance(uri, str) or len(uri) > 2000 or any(c <= " " for c in uri):
-            return False
-        scheme = urlsplit(uri).scheme.lower()
-        if not scheme or scheme in {"javascript", "data", "vbscript", "file"}:
-            return False
-    return True
+    return JSONResponse({
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "redirect_uris": data.get("redirect_uris", []),
+        "token_endpoint_auth_method": "client_secret_post",
+    }, status_code=201)
 
 
 # ── /authorize — PKCE S256 ──────────────────────────────────────────────────
@@ -648,9 +597,6 @@ async def authorize(request: Request) -> Response:
 
     now = time.time()
     for rid in [r for r, e in _pending.items() if e["expires"] < now]:
-        del _pending[rid]
-    own = [r for r, e in _pending.items() if e["client_id"] == client_id]
-    for rid in own[: max(0, len(own) - PENDING_PER_CLIENT_LIMIT + 1)]:
         del _pending[rid]
     while len(_pending) >= PENDING_REQUEST_LIMIT:
         del _pending[next(iter(_pending))]
@@ -713,12 +659,9 @@ async def authorize_confirm(request: Request) -> Response:
         page = "<html><body><h2>Invalid or expired authorization request.</h2></body></html>"
         return Response(page, status_code=400, media_type="text/html")
 
-    if _secret_failures.exhausted():
-        return JSONResponse({"error": "too_many_requests"}, status_code=429)
     supplied = str(form.get("secret", "")).strip()
     if not hmac.compare_digest(supplied.encode(), get_consent_secret().encode()):
         logger.warning("OAuth approval refused: wrong secret (client %s)", entry["client_id"])
-        _secret_failures.allow()
         return _consent_page(request_id, entry["redirect_uri"], "Wrong secret.")
 
     del _pending[request_id]
@@ -992,8 +935,6 @@ async def handle_mcp_config(request: Request) -> JSONResponse:
 
 async def proxy_to_cm(request: Request) -> Response:
     path = request.url.path.removeprefix("/context-manager") or "/"
-    if not path.startswith("/"):  # anything else would rewrite the upstream authority
-        return JSONResponse({"error": "not_found"}, status_code=404)
     target = f"{CM_UPSTREAM}{path}"
     if request.url.query:
         target += f"?{request.url.query}"
@@ -1009,9 +950,8 @@ async def proxy_to_cm(request: Request) -> Response:
         return JSONResponse({"error": "bad_gateway", "message": "context-manager unavailable"}, status_code=502)
     except httpx.TimeoutException:
         return JSONResponse({"error": "gateway_timeout", "message": "context-manager timeout"}, status_code=504)
-    except Exception:
-        logger.warning("context-manager proxy failed", exc_info=True)
-        return JSONResponse({"error": "bad_gateway"}, status_code=502)
+    except Exception as e:
+        return JSONResponse({"error": "bad_gateway", "message": str(e)}, status_code=502)
 
 
 # ── Handler map & config-to-entries (Sprint+2) ────────────────────────────────
@@ -1334,12 +1274,9 @@ class DebugMiddleware:
         body = await request.body()
 
         logger.debug("─" * 60)
-        safe_url = redact_query_secrets(str(request.url))
+        safe_url = re.sub(r'(api_key=)[^&]+', r'\1***', str(request.url))
         logger.debug(">>> %s %s", request.method, safe_url)
-        secret_headers = {"authorization", "api-key", "cookie"}
-        logger.debug(">>> Headers: %s", {
-            k: "***" if k.lower() in secret_headers else v for k, v in request.headers.items()
-        })
+        logger.debug(">>> Headers: %s", dict(request.headers))
         if body:
             logger.debug(">>> Body: %s", body.decode(errors="replace")[:2000])
 
@@ -1449,7 +1386,6 @@ def make_app(
         lifespan=_lifespan,
         routes=[Route("/{path:path}", endpoint=router)],
         middleware=[
-            Middleware(BodyLimitMiddleware, max_bytes=8 * MIB),
             Middleware(DebugMiddleware),
             Middleware(OAuthTokenMiddleware),
             Middleware(CORSMiddleware,

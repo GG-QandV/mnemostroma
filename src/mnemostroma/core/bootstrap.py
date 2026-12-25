@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
-import asyncio
 import logging
 from pathlib import Path
 
@@ -26,22 +25,6 @@ async def bootstrap(
     register_signal_handlers(conductor)
 
     from mnemostroma.core.monitoring import run_background_workers
-    try:
-        # Blocks until the main task is cancelled by a termination signal.
-        await run_background_workers(conductor)
-    finally:
-        # The caller never receives `conductor` on cancellation, so stop it here.
-        await _stop_uninterruptible(conductor)
+    await run_background_workers(conductor)
 
     return conductor
-
-
-async def _stop_uninterruptible(conductor: Conductor) -> None:
-    """Run conductor.stop() to completion even if this task is cancelled again."""
-    stop_task = asyncio.ensure_future(conductor.stop())
-    while not stop_task.done():
-        try:
-            await asyncio.shield(stop_task)
-        except asyncio.CancelledError:
-            continue
-    stop_task.result()

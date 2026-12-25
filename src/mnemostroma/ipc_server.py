@@ -22,8 +22,6 @@ import time as _time
 from pathlib import Path
 from typing import Any
 
-from mnemostroma.tool_args import ToolArgumentError
-
 logger = logging.getLogger("mnemostroma.ipc")
 
 
@@ -128,19 +126,12 @@ class IPCServer:
     ) -> None:
         try:
             while True:
-                try:
-                    line = await reader.readline()
-                except ValueError:  # over the stream limit: the framing is lost
-                    writer.write(b'{"id": null, "error": "request too large"}\n')
-                    await writer.drain()
-                    break
+                line = await reader.readline()
                 if not line:
                     break
                 try:
                     msg = json.loads(line.decode())
-                    if not isinstance(msg, dict) or not isinstance(msg.get("tool"), str):
-                        raise ValueError("expected an object with a 'tool' string")
-                except (ValueError, RecursionError) as e:  # includes bad UTF-8 and bad JSON
+                except json.JSONDecodeError as e:
                     response = json.dumps({"id": None, "error": f"invalid JSON: {e}"})
                     writer.write((response + "\n").encode())
                     await writer.drain()
@@ -160,12 +151,6 @@ class IPCServer:
                         "error": f"missing required argument: {e}",
                         "code":  "missing_arg",
                     })
-                except ToolArgumentError as e:
-                    response = json.dumps({
-                        "id":    msg.get("id"),
-                        "error": str(e),
-                        "code":  "invalid_args",
-                    })
                 except ValueError as e:
                     response = json.dumps({
                         "id":    msg.get("id"),
@@ -174,9 +159,7 @@ class IPCServer:
                     })
                 except Exception as e:
                     logger.error(f"dispatch {msg.get('tool')!r}: {e}", exc_info=True)
-                    # RuntimeError carries our own state messages; anything else stays in the log.
-                    message = str(e) if isinstance(e, RuntimeError) else "internal error"
-                    response = json.dumps({"id": msg.get("id"), "error": message})
+                    response = json.dumps({"id": msg.get("id"), "error": str(e)})
 
                 writer.write((response + "\n").encode())
                 await writer.drain()

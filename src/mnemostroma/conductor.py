@@ -44,7 +44,6 @@ from .memory.hnsw import init_content_index, init_session_index
 from .storage.content_manager import ContentManager
 from .storage.persistence import PersistenceLayer
 from .storage.sqlite import DatabaseManager, check_anchor_schema, init_db
-from .tool_args import validate_tool_args
 
 logger = logging.getLogger("mnemostroma.conductor")
 
@@ -66,8 +65,6 @@ class Conductor:
         self._status_writer: StatusWriter | None = None
         self._backup_worker: Any | None = None
         self._stopping: bool = False
-        self._stopped: bool = False
-        self._observer_tasks: set[asyncio.Task] = set()
 
     async def start(
         self, 
@@ -427,10 +424,7 @@ class Conductor:
             logger.warning(f"Reranker warmup failed: {e}")
 
     async def stop(self):
-        """Shutdown the system and save state. Safe to call more than once."""
-        if self._stopped:
-            return
-        self._stopped = True
+        """Shutdown the system and save state."""
         self._stopping = True
 
         # Stop Gateway server before other transports
@@ -456,12 +450,6 @@ class Conductor:
 
         if self.ctx:
             logger.info("Stopping Mnemostroma...")
-
-            # Observations already acknowledged must reach the queues before they are flushed.
-            if self._observer_tasks:
-                _, pending = await asyncio.wait(set(self._observer_tasks), timeout=10.0)
-                if pending:
-                    logger.warning("Shutdown: %d observer task(s) still running", len(pending))
             
             # B4: Synchronous flush of all ctx.step_logs without build_process_vec
             if getattr(self.ctx, "step_logs", None) and self.ctx.persistence:
@@ -523,8 +511,6 @@ class Conductor:
             )
         )
         task.add_done_callback(self._handle_task_exception)
-        self._observer_tasks.add(task)
-        task.add_done_callback(self._observer_tasks.discard)
         return task
 
     async def observe_user(self, text: str) -> None:
@@ -620,7 +606,6 @@ class Conductor:
         ctx = self.ctx
         if ctx is None:
             raise RuntimeError("Conductor not started")
-        validate_tool_args(name, args)
 
         # READ
         if name == "ctx_help":
