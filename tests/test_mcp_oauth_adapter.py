@@ -68,9 +68,10 @@ def mock_httpx_client(monkeypatch):
 
 # ── Группа 1: Базовые endpoints ──────────────────────────────────────────────
 
-def test_health():
+def test_health(monkeypatch):
+    monkeypatch.setattr(mcp_oauth_adapter, "get_or_create_tunnel_token", lambda: "tok")
     client = TestClient(mcp_oauth_adapter.app)
-    r = client.get("/health")
+    r = client.get("/health", headers={"Authorization": "Bearer tok"})  # details need the token
     assert r.status_code == 200
     data = r.json()
     assert data["status"] == "ok"
@@ -96,7 +97,7 @@ def test_oauth_metadata_keys():
     assert "registration_endpoint" in data
     assert "code_challenge_methods_supported" in data
     assert data["response_types_supported"] == ["code"]
-    assert data["grant_types_supported"] == ["authorization_code"]
+    assert data["grant_types_supported"] == ["authorization_code", "refresh_token"]
 
 
 # ── Группа 3: RFC 9728 Protected Resource ────────────────────────────────────
@@ -330,7 +331,7 @@ def test_mcp_no_auth():
 
 def test_mcp_perplexity_with_oauth_token():
     """Perplexity: /mcp с валидным OAuth Bearer токеном → 200"""
-    mcp_oauth_adapter._tokens["valid-oauth-token"] = {
+    mcp_oauth_adapter._tokens[mcp_oauth_adapter._secret_hash("valid-oauth-token")] = {
         "client_id": "c1",
         "expires": time.time() + 3600,
     }
@@ -354,7 +355,7 @@ def test_mcp_chatgpt_no_auth():
 
 def test_mcp_chatgpt_with_oauth_token():
     """ChatGPT: /mcp/chatgpt с OAuth Bearer токеном → 200"""
-    mcp_oauth_adapter._tokens["valid-oauth-token"] = {
+    mcp_oauth_adapter._tokens[mcp_oauth_adapter._secret_hash("valid-oauth-token")] = {
         "client_id": "c1",
         "expires": time.time() + 3600,
     }
@@ -432,7 +433,7 @@ def test_sse_invalid_token():
 
 def test_oauth_token_expires(monkeypatch):
     """OAuth Bearer token expiry на /mcp/chatgpt"""
-    mcp_oauth_adapter._tokens["expiring-token"] = {
+    mcp_oauth_adapter._tokens[mcp_oauth_adapter._secret_hash("expiring-token")] = {
         "client_id": "c1",
         "expires": time.time() + 100,
     }
@@ -561,7 +562,7 @@ def test_oauth_and_proxy_traceroute_flow(monkeypatch, tmp_path):
 
 def test_mcp_handler_injects_accept_header():
     """Тест inject_accept_header: проверяет, что заголовок Accept перезаписывается/добавляется."""
-    mcp_oauth_adapter._tokens["valid-oauth-token"] = {
+    mcp_oauth_adapter._tokens[mcp_oauth_adapter._secret_hash("valid-oauth-token")] = {
         "client_id": "c1",
         "expires": time.time() + 3600,
     }

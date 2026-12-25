@@ -5,6 +5,7 @@ Latency: 2ms → 0.1ms per call.
 Transparent reconnection on failure.
 """
 import asyncio
+import contextlib
 import json
 import logging
 from pathlib import Path
@@ -36,7 +37,11 @@ class _IPCConn:
 
     @property
     def alive(self) -> bool:
-        return self._writer is not None and not self._writer.is_closing()
+        # at_eof(): the daemon hung up (restart) while the connection sat idle in the pool.
+        return (
+            self._writer is not None and self._reader is not None
+            and not self._writer.is_closing() and not self._reader.at_eof()
+        )
 
     async def call(self, tool: str, args: dict) -> Any:
         async with self._lock:
@@ -46,6 +51,7 @@ class _IPCConn:
             )
             try:
                 if not self.alive:
+                    await self.close()
                     await self.connect()
                 writer, reader = self._writer, self._reader
                 if writer is None or reader is None:
@@ -73,10 +79,9 @@ class _IPCConn:
     async def close(self) -> None:
         if self._writer:
             self._writer.close()
-            try:
+            # The peer may already be gone; the connection is discarded anyway.
+            with contextlib.suppress(OSError):
                 await self._writer.wait_closed()
-            except Exception:
-                pass
             self._writer = None
             self._reader = None
 
@@ -119,8 +124,8 @@ class IPCPool:
                 for conn in conns:
                     try:
                         await conn.close()
-                    except Exception:
-                        pass
+                    except (OSError, RuntimeError) as close_err:
+                        logger.debug("IPCPool: close after failed start: %r", close_err)
                 raise e
 
     async def stop(self) -> None:
@@ -140,8 +145,8 @@ class IPCPool:
             try:
                 await conn.close()
                 await conn.connect()
-            except Exception:
-                pass
+            except (OSError, TimeoutError, asyncio.TimeoutError) as reconnect_err:
+                logger.warning("IPCPool: reconnect failed, connection left closed: %r", reconnect_err)
             raise
         finally:
             await self._pool.put(conn)

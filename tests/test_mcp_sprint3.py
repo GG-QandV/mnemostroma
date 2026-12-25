@@ -706,6 +706,15 @@ class TestWatcherMetrics:
 
 class TestHealthExtended:
 
+    @pytest.fixture(autouse=True)
+    def owner_token(self, client, monkeypatch):
+        """Routes and reload details are only shown with the tunnel token."""
+        monkeypatch.setattr(
+            "mnemostroma.integration.mcp_oauth_adapter.get_or_create_tunnel_token",
+            lambda: TOKEN_VALUE,
+        )
+        client.headers["Authorization"] = f"Bearer {TOKEN_VALUE}"
+
     def test_health_returns_200(self, client):
         r = client.get("/health")
         assert r.status_code == 200
@@ -731,7 +740,7 @@ class TestHealthExtended:
         from mnemostroma.integration.mcp_oauth_adapter import DEFAULT_ROUTES
         r = client.get("/health")
         data = r.json()
-        svc_count = 11
+        svc_count = 13
         assert data["routes"]["active_count"] == len(DEFAULT_ROUTES) + svc_count
 
     def test_health_has_reload(self, client):
@@ -764,7 +773,8 @@ class TestHealthExtended:
             return_value=mock_sm,
         ):
             application = make_app(str(p), watch_interval=0.05)
-        with TestClient(application, raise_server_exceptions=False) as c:
+        headers = {"Authorization": f"Bearer {TOKEN_VALUE}"}
+        with TestClient(application, raise_server_exceptions=False, headers=headers) as c:
             r1 = c.get("/health")
             assert r1.json()["reload"]["total_attempts"] == 0
 

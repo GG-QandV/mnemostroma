@@ -8,13 +8,16 @@ export const SELECTORS_REMOTE_URL = 'https://raw.githubusercontent.com/GG-QandV/
 // Тайминги (мс)
 export const SELECTORS_CACHE_TTL_MS  = 86_400_000; // 24 часа
 export const STREAM_END_SETTLE_MS    = 150;
-export const STREAM_END_TIMEOUT_MS   = 1_500;       // только Grok (v1.1)
 export const TRANSPORT_TIMEOUT_MS    = 5_000;
 export const SESSION_IDLE_TIMEOUT_MS = 1_800_000;   // 30 минут
 
 // Transport retry (мс) — длина массива = кол-во попыток
 // NOTE: задержки не применяются в MV3 SW (setTimeout умирает при sleep SW)
 export const TRANSPORT_RETRY_DELAYS = [5_000, 15_000, 30_000];
+
+// Offline queue (chrome.storage.local); the oldest entry is dropped beyond either cap
+export const QUEUE_MAX_ITEMS = 200;
+export const QUEUE_MAX_BYTES = 4_000_000;
 
 // Health check
 export const HEALTH_CHECK_INTERVAL_S = 30;

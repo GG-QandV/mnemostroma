@@ -2,7 +2,7 @@
 import pytest
 from starlette.testclient import TestClient
 from mnemostroma.integration.mcp_sse_adapter import _check_auth, make_observe_app
-from mnemostroma.integration.common import TOKEN
+from mnemostroma.integration.common import TOKEN, link_token
 
 class MockRequest:
     def __init__(self, headers=None, query_params=None):
@@ -14,7 +14,7 @@ def test_check_auth_bearer_ok():
     assert _check_auth(req) is True
 
 def test_check_auth_query_ok():
-    req = MockRequest(query_params={"token": TOKEN})
+    req = MockRequest(headers={"host": "127.0.0.1"}, query_params={"token": TOKEN})
     assert _check_auth(req) is True
 
 def test_check_auth_bearer_wrong():
@@ -38,7 +38,8 @@ def test_mcp_config_no_serveo(monkeypatch):
     data = response.json()
     
     assert data["public_url"] is None
-    assert f"token={TOKEN}" in data["local_url"]
+    assert f"token={link_token(TOKEN)}" in data["local_url"]
+    assert TOKEN not in data["local_url"]
     assert "127.0.0.1:8765" in data["local_url"]
 
 def test_mcp_config_with_serveo(monkeypatch):
@@ -49,5 +50,5 @@ def test_mcp_config_with_serveo(monkeypatch):
     assert response.status_code == 200
     data = response.json()
     
-    assert data["public_url"] == f"https://xyz.serveo.net/sse?token={TOKEN}"
-    assert f"token={TOKEN}" in data["local_url"]
+    assert data["public_url"] == f"https://xyz.serveo.net/sse?token={link_token(TOKEN)}"
+    assert f"token={link_token(TOKEN)}" in data["local_url"]

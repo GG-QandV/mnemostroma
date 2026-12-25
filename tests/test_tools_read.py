@@ -28,6 +28,7 @@ def _make_sb(session_id, tags, importance="important", score=0.5):
 class _MockCtx:
     def __init__(self):
         self.ram_index = {}
+        self.persistence = None
         self.db = None
         self.anchor_index = None
         self.log_writer = None

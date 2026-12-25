@@ -87,34 +87,24 @@ async def test_unsupported_platform(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tunnel_url_written_to_file(monkeypatch, tmp_path):
-    # Тестируем, что URL и токен записываются в соответствующие папки
+    # The URL is written to its folder
     fake_urls_dir = tmp_path / "tunnel_urls"
-    fake_tokens_dir = tmp_path / "tunnel_tokens"
     monkeypatch.setattr(manager, "TUNNEL_URLS_DIR", fake_urls_dir)
-    monkeypatch.setattr(manager, "TUNNEL_TOKENS_DIR", fake_tokens_dir)
 
     manager._save_tunnel_url("my-sub", "https://xyz.serveo.net")
-    manager._save_tunnel_token("my-sub", "test-token-123")
 
     expected_url_file = fake_urls_dir / "user-my-sub.txt"
-    expected_token_file = fake_tokens_dir / "user-my-sub.txt"
 
     assert expected_url_file.exists()
     assert expected_url_file.read_text(encoding="utf-8").strip() == "https://xyz.serveo.net"
-    assert expected_token_file.exists()
-    assert expected_token_file.read_text(encoding="utf-8").strip() == "test-token-123"
 
     # Тестируем анонимный режим
     manager._save_tunnel_url(None, "https://anonymous.serveo.net")
-    manager._save_tunnel_token(None, "anon-token")
 
     expected_anon_url_file = fake_urls_dir / "user-anonymous.txt"
-    expected_anon_token_file = fake_tokens_dir / "user-anonymous.txt"
 
     assert expected_anon_url_file.exists()
     assert expected_anon_url_file.read_text(encoding="utf-8").strip() == "https://anonymous.serveo.net"
-    assert expected_anon_token_file.exists()
-    assert expected_anon_token_file.read_text(encoding="utf-8").strip() == "anon-token"
 
 
 @pytest.mark.asyncio
@@ -231,7 +221,9 @@ def test_pid_file_restored_after_tray_restart(monkeypatch, tmp_path):
 
     mock_proc = MagicMock()
     mock_proc.name.return_value = "ssh"
-    mock_proc.cmdline.return_value = ["ssh", "-R", "serveo.net"]
+    mock_proc.cmdline.return_value = ["ssh", "-R", "80:localhost:8769", "mnemo-0123abcd@serveo.net"]
+    mock_proc.environ.return_value = {}
+    mock_proc.pid = 12345
     monkeypatch.setattr(psutil, "Process", lambda pid: mock_proc)
 
     # Write mock pid file
@@ -261,7 +253,9 @@ def test_zombie_proc_killed_on_stop_after_restart(monkeypatch, tmp_path):
 
     mock_proc = MagicMock()
     mock_proc.name.return_value = "ssh"
-    mock_proc.cmdline.return_value = ["ssh", "-R", "serveo.net"]
+    mock_proc.cmdline.return_value = ["ssh", "-R", "80:localhost:8769", "mnemo-0123abcd@serveo.net"]
+    mock_proc.environ.return_value = {}
+    mock_proc.pid = 12345
     monkeypatch.setattr(psutil, "Process", lambda pid: mock_proc)
 
     mnemo_dir = tmp_path / ".mnemostroma"

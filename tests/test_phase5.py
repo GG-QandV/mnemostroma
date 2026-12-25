@@ -210,9 +210,11 @@ def test_eviction_priority_recency_decays():
 
 
 def test_eviction_priority_zero_at_90_days():
-    """Session older than 90 days → recency_factor = 0 → priority = 0."""
-    p = _eviction_priority(_make_sb("critical", age_days=91))
-    assert p == 0.0
+    """Past 90 days priority is 0 for everyone; importance breaks the tie."""
+    critical = _eviction_priority(_make_sb("critical", age_days=91))
+    background = _eviction_priority(_make_sb("background", age_days=91))
+    assert critical[0] == background[0] == 0.0
+    assert background < critical
 
 
 def test_eviction_priority_sort_order():

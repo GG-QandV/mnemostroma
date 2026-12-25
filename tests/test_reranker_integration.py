@@ -10,13 +10,12 @@ Models used:
 """
 import numpy as np
 import pytest
-from pathlib import Path
+from model_paths import MODELS_DIR
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-RERANKER_MODEL     = PROJECT_ROOT / "models/tinybert-l2-v2/onnx/model_quint8_avx2.onnx"
-RERANKER_TOKENIZER = PROJECT_ROOT / "models/tinybert-l2-v2/tokenizer.json"
-EMBEDDER_MODEL     = PROJECT_ROOT / "models/multilingual-e5-small/onnx/model_int8.onnx"
-EMBEDDER_TOKENIZER = PROJECT_ROOT / "models/multilingual-e5-small/tokenizer.json"
+RERANKER_MODEL     = MODELS_DIR / "tinybert-l2-v2/onnx/model_quint8_avx2.onnx"
+RERANKER_TOKENIZER = MODELS_DIR / "tinybert-l2-v2/tokenizer.json"
+EMBEDDER_MODEL     = MODELS_DIR / "multilingual-e5-small/onnx/model_int8.onnx"
+EMBEDDER_TOKENIZER = MODELS_DIR / "multilingual-e5-small/tokenizer.json"
 
 needs_models = pytest.mark.skipif(
     not RERANKER_MODEL.exists() or not EMBEDDER_MODEL.exists(),
@@ -156,3 +155,31 @@ def test_tinybert_reranker_lazy_load():
     assert not r._loaded
     r.rerank("test", ["doc"])
     assert r._loaded
+
+
+# ── Reranker input encoding ───────────────────────────────────────────────────
+
+def _real_reranker():
+    from mnemostroma.models.reranker import TinyBERTReranker
+    return TinyBERTReranker(str(RERANKER_MODEL), str(RERANKER_TOKENIZER))
+
+
+@needs_models
+def test_reranker_ranks_relevant_document_first():
+    """Query and document must reach the cross-encoder as a sentence pair."""
+    docs = [
+        "banana bread recipe with walnuts",
+        "restart the daemon with systemctl --user restart",
+        "quarterly tax report is due in April",
+    ]
+    scores = _real_reranker().score("how to restart the daemon service", docs)
+    assert scores.index(max(scores)) == 1
+    assert scores[1] > 0 > max(scores[0], scores[2])
+
+
+@needs_models
+def test_reranker_truncates_long_input():
+    """Inputs over the model's 512 positions are truncated, not an ONNX error."""
+    reranker = _real_reranker()
+    assert len(reranker.score("query", ["word " * 2000])) == 1
+    assert len(reranker.score("query " * 2000, ["short doc"])) == 1

@@ -199,4 +199,28 @@ ALL_SCHEMAS = [
     SCHEMA_SESSION_STEPS,
     SCHEMA_EXPERIENCE_VECTORS,
     SCHEMA_SESSION_CHUNK_VECTORS,
-] + INDICES + INDICES_EXPERIENCE + INDICES_CHUNK_VECTORS
+]
+
+# Created after the migrations: an old table may still lack an indexed column.
+ALL_INDICES = INDICES + INDICES_EXPERIENCE + INDICES_CHUNK_VECTORS
+
+# Word search over sessions. Triggers keep it in step with every write to `sessions`;
+# rows are matched by session_id because VACUUM may renumber implicit rowids.
+_WORDS_INSERT = """INSERT INTO session_words(session_id, body)
+    VALUES (new.session_id, coalesce(new.brief, '') || ' ' || coalesce(new.content_full, ''));"""
+_WORDS_DELETE = "DELETE FROM session_words WHERE session_id = old.session_id;"
+
+SESSION_WORDS = [
+    "CREATE VIRTUAL TABLE IF NOT EXISTS session_words USING fts5("
+    "session_id UNINDEXED, body, tokenize='unicode61 remove_diacritics 2')",
+    f"CREATE TRIGGER IF NOT EXISTS session_words_ai AFTER INSERT ON sessions BEGIN {_WORDS_INSERT} END",
+    f"CREATE TRIGGER IF NOT EXISTS session_words_ad AFTER DELETE ON sessions BEGIN {_WORDS_DELETE} END",
+    f"""CREATE TRIGGER IF NOT EXISTS session_words_au AFTER UPDATE OF brief, content_full ON sessions
+        WHEN new.brief IS NOT old.brief OR new.content_full IS NOT old.content_full
+        BEGIN {_WORDS_DELETE} {_WORDS_INSERT} END""",
+    "DELETE FROM session_words WHERE session_id NOT IN (SELECT session_id FROM sessions)",
+    """INSERT INTO session_words(session_id, body)
+        SELECT session_id, coalesce(brief, '') || ' ' || coalesce(content_full, '') FROM sessions
+        WHERE session_id NOT IN (SELECT session_id FROM session_words)""",
+]
+SESSION_WORDS_TRIGGERS = ("session_words_ai", "session_words_ad", "session_words_au")

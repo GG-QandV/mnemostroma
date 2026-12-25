@@ -10,9 +10,7 @@ This module bridges that gap without modifying core proxy.py.
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING
-
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from mnemostroma.gateway.models import GatewayRequest, MemoryBlock
 
@@ -23,6 +21,24 @@ if TYPE_CHECKING:
 
 _INJECTED_HEADER = "X-Mnemo-Injected"
 _INJECTED_VERSION = "v1"
+
+
+@runtime_checkable
+class TextMemoryInjector(Protocol):
+    """Executor port: str -> str (e.g. ConductorProxyMemoryInjector)."""
+
+    async def inject(self, user_message: str) -> str: ...
+
+
+@runtime_checkable
+class RequestMemoryInjector(Protocol):
+    """Facade port: GatewayRequest -> MemoryBlock|None (e.g. MemoryInjector)."""
+
+    async def inject(self, request: GatewayRequest) -> MemoryBlock | None: ...
+
+    def has_injection_marker(self, headers: dict[str, str]) -> bool: ...
+
+    def injection_header(self) -> tuple[str, str]: ...
 
 
 def _extract_last_user_text(request: GatewayRequest) -> str:
@@ -84,7 +100,7 @@ class MemoryInjector:
 
 
 class ConductorMemoryInjector:
-    """Adapter wrapping ConductorProxy into the narrow MemoryInjector port.
+    """Adapter wrapping ConductorProxy into the TextMemoryInjector (str->str) port.
 
     ``proxy`` is duck-typed — no import of ConductorProxy needed.
     The Gateway receives only an ``str`` from ``inject``.
@@ -115,4 +131,6 @@ class ConductorMemoryInjector:
 __all__ = [
     "MemoryInjector",
     "ConductorMemoryInjector",
+    "TextMemoryInjector",
+    "RequestMemoryInjector",
 ]

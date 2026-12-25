@@ -8,8 +8,11 @@ StartLimitIntervalSec=60s
 
 [Service]
 Type=simple
+KillMode=control-group
 
 WorkingDirectory=%h/.mnemostroma
+ExecStartPre=-/usr/bin/fuser -k -TERM 8767/tcp
+ExecStartPre=/bin/sleep 1
 ExecStart=%VENV_BIN%/python3 -m mnemostroma run
 ExecReload=/bin/kill -HUP $MAINPID
 
@@ -25,7 +28,7 @@ MemoryMax=750M
 
 # Startup timeout (v1.8.4)
 TimeoutStartSec=30
-TimeoutStopSec=10
+TimeoutStopSec=30
 
 
 StandardOutput=journal

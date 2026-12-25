@@ -9,7 +9,19 @@ import time
 from pathlib import Path
 from typing import Any
 
+from mnemostroma.core.instance_lock import InstanceLock
+from mnemostroma.core.tasks import spawn
+
 from .providers.serveo import ServeoTunnelManager
+from .state import (
+    PortBusyError,
+    free_port_or_raise,
+    open_private_log,
+    recorded_process,
+    remove_pid_record,
+    rotate_log,
+    write_pid_record,
+)
 from .token import get_or_create_tunnel_token
 
 logger = logging.getLogger("mnemostroma.tunnel.manager")
@@ -17,17 +29,19 @@ logger = logging.getLogger("mnemostroma.tunnel.manager")
 MNEMO_DIR: Path = Path.home() / ".mnemostroma"
 TUNNEL_CONFIG_PATH: Path = MNEMO_DIR / "tunnel_config.json"
 TUNNEL_URLS_DIR: Path = MNEMO_DIR / "tunnel_urls"
-TUNNEL_TOKENS_DIR: Path = MNEMO_DIR / "tunnel_tokens"
 ADAPTER_PORT: int = 8769   # OAuth адаптер (не конфликтует с 8768 mcphttpadapter)
 # Same contract as state.py TunnelState detection (ACTIVE = pid alive + url)
 _STATE_PID_FILE: Path = MNEMO_DIR / "serveo_tunnel.pid"
 
 
+_TUNNEL_LOCK = InstanceLock(MNEMO_DIR / "tunnel.lock")
+
+
 def _mark_state_pid(pid: int | None) -> None:
     if pid is None:
-        _STATE_PID_FILE.unlink(missing_ok=True)
+        remove_pid_record(_STATE_PID_FILE)
     else:
-        _STATE_PID_FILE.write_text(str(pid), encoding="utf-8")
+        write_pid_record(_STATE_PID_FILE, pid)
 
 # Respawn guard for the OAuth adapter child — caps restarts within a rolling
 # window so a persistently broken adapter doesn't crash-loop forever.
@@ -35,6 +49,7 @@ ADAPTER_RESPAWN_MAX: int = 5
 ADAPTER_RESPAWN_WINDOW_SEC: float = 300.0
 ADAPTER_HEALTHCHECK_INTERVAL_SEC: float = 15.0
 ADAPTER_HEALTHCHECK_TIMEOUT_SEC: float = 3.0
+CLOUDFLARED_RETRY_DELAY_SEC: float = 5.0
 
 
 def _load_tunnel_config() -> dict[str, Any]:
@@ -93,26 +108,32 @@ def _save_tunnel_url(subdomain: str | None, public_url: str) -> None:
     tmp.replace(flat)
 
 
-def _save_tunnel_token(subdomain: str | None, token: str) -> None:
-    """Save token to ~/.mnemostroma/tunnel_tokens/user-{subdomain}.txt."""
-    TUNNEL_TOKENS_DIR.mkdir(parents=True, exist_ok=True)
-    filename = f"user-{subdomain}.txt" if subdomain else "user-anonymous.txt"
-    token_file = TUNNEL_TOKENS_DIR / filename
-    token_file.write_text(token, encoding="utf-8")
-
-
 def _spawn_adapter_proc(public_url: str, adapter_log_file) -> "asyncio.subprocess.Process":
-    import os as _os
-    adapter_env = {**_os.environ, "MNEMOSTROMA_DEBUG": "1"}
     return asyncio.create_subprocess_exec(
         sys.executable, "-m", "mnemostroma.integration.mcp_oauth_adapter",
         "--port", str(ADAPTER_PORT),
         "--public-url", public_url,
-        env=adapter_env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=adapter_log_file,
         stderr=adapter_log_file,
     )
+
+
+def _adapter_log_path() -> Path:
+    return MNEMO_DIR / "adapter.log"
+
+
+def _open_adapter_log():
+    rotate_log(_adapter_log_path())
+    return open_private_log(_adapter_log_path())
+
+
+def _claim_adapter_port() -> None:
+    try:
+        free_port_or_raise(ADAPTER_PORT)
+    except PortBusyError as e:
+        print(f"\n✗ Cannot start the tunnel: {e}")
+        raise SystemExit(1) from None
 
 
 async def _adapter_port_healthy(timeout: float) -> bool:
@@ -161,8 +182,8 @@ async def _supervise_adapter(
             pass
         try:
             await asyncio.wait_for(proc.wait(), timeout=5)
-        except Exception:
-            pass
+        except asyncio.TimeoutError:
+            logger.warning("OAuth adapter PID %s still alive 5s after SIGKILL", proc.pid)
         respawn_times.append(now)
         return True
 
@@ -188,6 +209,10 @@ async def _supervise_adapter(
             _mark_state_pid(proc.pid)
             continue
 
+        # On Windows the child's handle keeps its offset, so only rotate at start.
+        if sys.platform != "win32":
+            rotate_log(_adapter_log_path())
+
         # Timed out waiting (interval elapsed) — process still alive, check it actually responds.
         if not await _adapter_port_healthy(ADAPTER_HEALTHCHECK_TIMEOUT_SEC):
             ok = await _respawn(f"hung (port {ADAPTER_PORT} not responding)")
@@ -201,12 +226,11 @@ async def _supervise_adapter(
 
 def _external_cloudflared_active() -> bool:
     """
-    True если named-туннель уже поднят снаружи: системный cloudflared.service
-    или наш cloudflared, оставшийся от прошлого запуска (cloudflared.pid).
+    True if a named tunnel already runs outside: the system cloudflared.service or
+    our cloudflared left from an earlier run (cloudflared.pid).
 
-    Чужие cloudflared-туннели других сервисов (например ACP-A2A ksg-gw) сюда
-    НЕ относятся — раньше проверка «cloudflared есть в cmdline» ошибочно
-    считала их внешним туннелем Mnemostroma.
+    Tunnels of other services do not count: a search for "cloudflared" in the
+    command line used to take them for ours.
     """
     try:
         result = subprocess.run(
@@ -218,44 +242,67 @@ def _external_cloudflared_active() -> bool:
     except FileNotFoundError:
         pass
 
-    from .state import _is_pid_alive, _read_pid_file, cloudflared_pid_file
+    from .state import _looks_own_cloudflared, cloudflared_pid_file
 
-    pid = _read_pid_file(cloudflared_pid_file())
-    return pid is not None and _is_pid_alive(pid)
+    return recorded_process(cloudflared_pid_file(), _looks_own_cloudflared) is not None
+
+
+async def _start_quick_tunnel() -> "tuple[asyncio.subprocess.Process, str] | None":
+    from .providers.cloudflare import start_tunnel
+    from .state import save_cloudflared_pid
+
+    print("  Starting Cloudflare tunnel...", end=" ", flush=True)
+    try:
+        # The pid is recorded at once, so `tunnel stop` finds it during startup too.
+        proc, url = await start_tunnel(port=ADAPTER_PORT, on_spawn=save_cloudflared_pid)
+    except Exception as e:
+        print(f"\n✗ Failed to start Cloudflare tunnel: {e!r}")
+        save_cloudflared_pid(None)
+        return None
+    print("✓")
+    return proc, url
+
+
+async def _restart_quick_tunnel(
+    stop_event: asyncio.Event, restarts: list[float],
+) -> "tuple[asyncio.subprocess.Process, str] | None":
+    while not stop_event.is_set():
+        now = time.monotonic()
+        restarts[:] = [t for t in restarts if now - t < ADAPTER_RESPAWN_WINDOW_SEC]
+        if len(restarts) >= ADAPTER_RESPAWN_MAX:
+            logger.error("cloudflared: restarted %dx, giving up", len(restarts))
+            return None
+        restarts.append(now)
+        started = await _start_quick_tunnel()
+        if started is not None:
+            return started
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=CLOUDFLARED_RETRY_DELAY_SEC)
+        except TimeoutError:
+            pass
+    return None
+
+
+async def _end_round_on(
+    tunnel_proc: "asyncio.subprocess.Process", stop_event: asyncio.Event, round_stop: asyncio.Event,
+) -> None:
+    waits = {asyncio.ensure_future(tunnel_proc.wait()), asyncio.ensure_future(stop_event.wait())}
+    try:
+        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        round_stop.set()
+    finally:
+        for fut in waits:
+            fut.cancel()
 
 
 async def _run_cloudflare(config: dict[str, Any]) -> None:
     """Cloudflare provider: named tunnel (external/systemd) или ephemeral fallback."""
+    from .providers.cloudflare import stop_tunnel
+    from .state import save_cloudflared_pid
+
     token: str = get_or_create_tunnel_token()
     public_url: str | None = config.get("public_url")
-
-    if public_url and _external_cloudflared_active():
-        # Attach mode: туннель управляется снаружи (systemd), мы только OAuth-адаптер
-        print(f"  Cloudflare tunnel already active (external): {public_url}")
-        _save_tunnel_url(None, public_url)
-    else:
-        from .providers.cloudflare import start_tunnel
-        print("  Starting Cloudflare tunnel...", end=" ", flush=True)
-        try:
-            tunnel_proc, url = await start_tunnel(port=ADAPTER_PORT)
-        except Exception as e:
-            print(f"\n✗ Failed to start Cloudflare tunnel: {e}")
-            return
-        public_url = url
-        print("✓")
-        _save_tunnel_url(None, url)
-        from .state import save_cloudflared_pid
-        save_cloudflared_pid(tunnel_proc.pid)
-
-    _save_tunnel_token(None, token)
-
-    from mnemostroma.integration.tunnel.state import _kill_port_occupants
-    _kill_port_occupants(ADAPTER_PORT)
-    await asyncio.sleep(0.3)
-    adapter_log_file = open(MNEMO_DIR / "adapter.log", "a", encoding="utf-8")  # noqa: WPS515
-    adapter_proc = await _spawn_adapter_proc(public_url, adapter_log_file)
-    _mark_state_pid(adapter_proc.pid)
-    _print_connection_guide(public_url, token)
+    _claim_adapter_port()
 
     loop: asyncio.AbstractEventLoop = asyncio.get_running_loop()
     stop_event: asyncio.Event = asyncio.Event()
@@ -265,25 +312,77 @@ async def _run_cloudflare(config: dict[str, Any]) -> None:
         except NotImplementedError:
             pass
 
-    adapter_proc = await _supervise_adapter(public_url, adapter_log_file, stop_event, adapter_proc)
-    adapter_log_file.close()
+    tunnel_proc: asyncio.subprocess.Process | None = None
+    if public_url and _external_cloudflared_active():
+        # Attach mode: the tunnel is managed outside (systemd), we run only the OAuth adapter
+        print(f"  Cloudflare tunnel already active (external): {public_url}")
+    else:
+        started = await _start_quick_tunnel()
+        if started is None:
+            raise SystemExit(1)
+        tunnel_proc, public_url = started
 
-    print("\n  Stopping OAuth adapter...")
-    _mark_state_pid(None)
-    from .state import save_cloudflared_pid
-    save_cloudflared_pid(None)
+    adapter_proc = None
+    adapter_log_file = _open_adapter_log()
+    restarts: list[float] = []
+    tunnel_lost = False
     try:
-        adapter_proc.terminate()
-        await asyncio.wait_for(adapter_proc.wait(), timeout=5)
-    except Exception:
-        try:
-            adapter_proc.kill()
-        except Exception:
-            pass
-    print("  ✓ Stopped. (External Cloudflare tunnel left untouched)")
+        while not stop_event.is_set():
+            _save_tunnel_url(None, public_url)
+            adapter_proc = await _spawn_adapter_proc(public_url, adapter_log_file)
+            _mark_state_pid(adapter_proc.pid)
+            _print_connection_guide(public_url, token)
+
+            if tunnel_proc is None:
+                adapter_proc = await _supervise_adapter(
+                    public_url, adapter_log_file, stop_event, adapter_proc)
+                break
+            round_stop = asyncio.Event()
+            watcher = spawn(_end_round_on(tunnel_proc, stop_event, round_stop))
+            try:
+                adapter_proc = await _supervise_adapter(
+                    public_url, adapter_log_file, round_stop, adapter_proc)
+            finally:
+                watcher.cancel()
+            if stop_event.is_set() or tunnel_proc.returncode is None:
+                break
+
+            # A new quick tunnel has a new URL, so the adapter is restarted with it.
+            logger.warning("cloudflared exited (code=%s), restarting", tunnel_proc.returncode)
+            await _stop_adapter(adapter_proc)
+            restarted = await _restart_quick_tunnel(stop_event, restarts)
+            if restarted is None:
+                tunnel_lost = not stop_event.is_set()
+                break
+            tunnel_proc, public_url = restarted
+    finally:
+        print("\n  Stopping OAuth adapter...")
+        _mark_state_pid(None)
+        adapter_stopped = adapter_proc is None or await _stop_adapter(adapter_proc)
+        adapter_log_file.close()
+        if tunnel_proc is not None:
+            await stop_tunnel(tunnel_proc)
+            save_cloudflared_pid(None)
+        if adapter_stopped and tunnel_proc is not None:
+            print("  ✓ Stopped.")
+        elif adapter_stopped:
+            print("  ✓ Stopped. (External Cloudflare tunnel left untouched)")
+    if tunnel_lost:
+        raise SystemExit(1)  # lets systemd restart the whole service
 
 
 async def run(provider: str | None = None) -> None:
+    # Two managers would take the port from each other and respawn their adapters forever.
+    if not _TUNNEL_LOCK.acquire():
+        print(f"✗ A tunnel is already running (PID {_TUNNEL_LOCK.holder()}).")
+        raise SystemExit(1)
+    try:
+        await _run_provider(provider)
+    finally:
+        _TUNNEL_LOCK.release()
+
+
+async def _run_provider(provider: str | None) -> None:
     config = _load_tunnel_config()
     provider = provider or config.get("provider", "serveo")
 
@@ -293,6 +392,8 @@ async def run(provider: str | None = None) -> None:
 
     token: str = get_or_create_tunnel_token()
     subdomain: str | None = _get_or_ask_subdomain()
+    # Before the tunnel: a busy port must not leave a public URL pointing at it.
+    _claim_adapter_port()
 
     # 1. Запустить Serveo туннель ПЕРВЫМ (чтобы получить PUBLIC_URL)
     print("  Starting Serveo tunnel...", end=" ", flush=True)
@@ -301,25 +402,20 @@ async def run(provider: str | None = None) -> None:
         public_url = tunnel_mgr.start(timeout=15.0)
     except TimeoutError as e:
         print(f"\n✗ Failed to start tunnel: {e}")
-        return
+        raise SystemExit(1) from None
     except RuntimeError as e:
         print(f"\n✗ SSH not available: {e}")
-        return
+        raise SystemExit(1) from None
     print("✓")
 
     # Save PUBLIC_URL and token for multi-user access
     _save_tunnel_url(subdomain, public_url)
-    _save_tunnel_token(subdomain, token)
 
     # 2. Запустить OAuth адаптер с PUBLIC_URL
     print("  Starting OAuth adapter...", end=" ", flush=True)
-    # Kill any process still holding ADAPTER_PORT before binding
-    from mnemostroma.integration.tunnel.state import _kill_port_occupants
-    _kill_port_occupants(ADAPTER_PORT)
-    await asyncio.sleep(0.3)
-    adapter_log_path = MNEMO_DIR / "adapter.log"
-    adapter_log_file = open(adapter_log_path, "a", encoding="utf-8")  # noqa: WPS515
+    adapter_log_file = _open_adapter_log()
     adapter_proc: asyncio.subprocess.Process = await _spawn_adapter_proc(public_url, adapter_log_file)
+    _mark_state_pid(adapter_proc.pid)
     print("✓\n")
 
     _print_connection_guide(public_url, token)
@@ -339,6 +435,26 @@ async def run(provider: str | None = None) -> None:
     await _shutdown(adapter_proc, tunnel_mgr)
 
 
+async def _stop_adapter(proc: "asyncio.subprocess.Process") -> bool:
+    """Terminate the adapter, kill it if that fails. False if it may still be running."""
+    try:
+        proc.terminate()
+        await asyncio.wait_for(proc.wait(), timeout=5)
+    except ProcessLookupError:
+        return True  # already exited
+    except Exception as e:  # shutting down: whatever went wrong, still try SIGKILL
+        logger.warning("OAuth adapter did not stop on SIGTERM (%r), killing it", e)
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            return True
+        except OSError as kill_err:
+            logger.warning("Failed to kill OAuth adapter PID %s: %s", proc.pid, kill_err)
+            print(f"  Warning: OAuth adapter PID {proc.pid} is still running.")
+            return False
+    return True
+
+
 async def _shutdown(
     adapter_proc: asyncio.subprocess.Process,
     tunnel_mgr: "ServeoTunnelManager | None" = None,
@@ -350,16 +466,9 @@ async def _shutdown(
         except Exception as e:
             print(f"    Warning: Failed to stop tunnel: {e}")
 
-    try:
-        adapter_proc.terminate()
-        await asyncio.wait_for(adapter_proc.wait(), timeout=5)
-    except Exception:
-        try:
-            adapter_proc.kill()
-        except Exception:
-            pass
-
-    print("  ✓ Stopped.")
+    _mark_state_pid(None)
+    if await _stop_adapter(adapter_proc):
+        print("  ✓ Stopped.")
 
 
 def _print_connection_guide(url: str, token: str) -> None:

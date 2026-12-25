@@ -6,6 +6,7 @@ Separated into 2 phases:
 2. Active Phase: Check every 15s for stagnation (120s threshold).
 """
 import asyncio
+import contextlib
 import logging
 import os
 import signal
@@ -103,28 +104,47 @@ async def _proxy_healthy(timeout: int, port: int = 8767) -> bool:
             b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
         )
         await writer.drain()
-        raw = await asyncio.wait_for(reader.read(4096), timeout=timeout)
+        # Read to EOF: headers and body may arrive in separate chunks, and a single
+        # read() then sees "200" without the body and condemns a healthy proxy.
+        raw = await asyncio.wait_for(reader.read(), timeout=timeout)
         head, _, body = raw.decode("utf-8", "replace").partition("\r\n\r\n")
         status_line = head.split("\r\n")[0]
         if " 200 " not in status_line:
             logger.warning("proxy /health status: %s", status_line)
             return False
-        return '"status":"ok"' in body.replace(" ", "")
+        if '"status":"ok"' not in body.replace(" ", ""):
+            logger.warning("proxy /health unexpected body: %.200r", body)
+            return False
+        return True
     except Exception as e:
         logger.warning("proxy /health failed: %r", e)
         return False
     finally:
         if writer is not None:
             writer.close()
-            try:
+            # The verdict is already made; a failed TLS/socket shutdown changes nothing.
+            with contextlib.suppress(OSError):
                 await writer.wait_closed()
-            except Exception:
-                pass
+
+
+def _is_ours(pid: int) -> bool:
+    """False if the pid of a dead process now belongs to somebody else."""
+    import psutil
+
+    from mnemostroma.core.proc_match import is_mnemostroma_cmdline, uses_our_home
+    try:
+        proc = psutil.Process(pid)
+        return is_mnemostroma_cmdline(proc.cmdline()) and uses_our_home(proc)
+    except psutil.Error:
+        return False
 
 
 def _kill(pid_file: Path, sig: signal.Signals = signal.SIGKILL) -> None:
     try:
         pid = int(pid_file.read_text().strip())
+        if not _is_ours(pid):
+            logger.warning(f"{pid_file.name} is stale: PID {pid} is not our process, not killing")
+            return
         os.kill(pid, sig)
         logger.warning(f"Sent {sig.name} to PID {pid} ({pid_file.name})")
     except (FileNotFoundError, ProcessLookupError, ValueError, PermissionError):
@@ -140,13 +160,11 @@ def _read_daemon_pid() -> int | None:
 
 
 def _kill_all_daemon_instances(known_pid: int | None = None) -> int:
-    """Kill orphan/duplicate daemon instances.
+    """Kill orphan/duplicate daemon instances that share our data directory.
 
-    Strategy:
-    - 0 found   → nothing to do
-    - 1 found == known_pid → healthy official daemon, leave it alone
-    - 1 found != known_pid → orphan (known_pid is dead), kill it
-    - 2+ found  → duplicates detected: kill ALL, let systemd restart one clean instance
+    ``known_pid`` (the official daemon from daemon.pid) is never killed here:
+    SIGKILL would drop its queued observations. With ``known_pid=None`` every
+    instance is an orphan. Daemons of another HOME are left alone.
 
     Returns count of killed processes.
     """
@@ -155,21 +173,18 @@ def _kill_all_daemon_instances(known_pid: int | None = None) -> int:
         # the *whole* command line: any other process whose text mentions that
         # string (a shell, a grep, an editor) was returned here and SIGKILLed.
         # Match on argv tokens instead — see core.proc_match.
-        from mnemostroma.core.proc_match import iter_daemon_processes
+        from mnemostroma.core.proc_match import iter_daemon_processes, uses_our_home
 
         my_pid = os.getpid()
-        pids = [p.pid for p in iter_daemon_processes(skip_pids={my_pid})]
+        pids = [
+            p.pid for p in iter_daemon_processes(skip_pids={my_pid})
+            if p.pid != known_pid and uses_our_home(p)
+        ]
 
         if not pids:
             return 0
 
-        if len(pids) == 1 and pids[0] == known_pid:
-            return 0  # single healthy official daemon
-
-        if len(pids) > 1:
-            logger.warning(
-                f"Found {len(pids)} daemon instances {pids} — killing all for clean restart"
-            )
+        logger.warning(f"Found stray daemon instances {pids} (official: {known_pid})")
 
         killed = 0
         for pid in pids:
@@ -262,10 +277,38 @@ async def _check_daemon(hb_timeout: int) -> None:  # PATCH-WD-2026-05-17
         )
 
 
+# One failed probe is not a verdict (load spike, daemon restarting under the proxy).
+_PROXY_KILL_STRIKES = 3
+_proxy_streak = 0
+
+
 async def _check_proxy(timeout: int) -> None:
-    if not await _proxy_healthy(timeout):
-        logger.warning("Proxy DOWN or HANG → SIGKILL")
-        _kill(_PID_PROXY, signal.SIGKILL)
+    global _proxy_streak
+    if await _proxy_healthy(timeout):
+        _proxy_streak = 0
+        return
+    _proxy_streak += 1
+    if _proxy_streak < _PROXY_KILL_STRIKES:
+        logger.warning(
+            f"Proxy check failed ({_proxy_streak}/{_PROXY_KILL_STRIKES}) — NOT killing yet"
+        )
+        return
+    logger.warning(f"Proxy DOWN or HANG ({_proxy_streak} checks in a row) → SIGKILL")
+    _kill(_PID_PROXY, signal.SIGKILL)
+    _proxy_streak = 0
+
+
+async def _sweep_duplicates() -> None:
+    """Kill stray daemons; restart the official one only if they took its socket."""
+    if _kill_all_daemon_instances(known_pid=_read_daemon_pid()) == 0:
+        return
+    if await _socket_responsive():
+        return  # the official daemon still owns the socket — leave both alone
+    # A stray daemon had replaced daemon.sock: the official one is alive but
+    # unreachable, and its fresh heartbeat would hide that from _check_daemon.
+    logger.warning("Socket dead after sweep → restarting the official daemon")
+    _kill(_PID_DAEMON, signal.SIGKILL)
+    _clean_socket()
 
 
 # PID → monotonic timestamp when this PID was first observed in state T.
@@ -283,16 +326,14 @@ def _check_stale_adapters(threshold_sec: int) -> None:
     Zombie (Z) processes are left alone — kill -9 is a no-op on them, only
     the parent/init reaping them clears it.
     """
-    import subprocess
-    try:
-        result = subprocess.run(
-            ["pgrep", "-f", "mcp_stdio_adapter"],
-            capture_output=True, text=True,
-        )
-        pids = [int(p) for p in result.stdout.split()]
-    except Exception as e:
-        logger.error(f"_check_stale_adapters pgrep failed: {e}")
-        return
+    import psutil
+
+    from mnemostroma.core.proc_match import runs_module, uses_our_home
+    pids = [
+        p.pid for p in psutil.process_iter(["cmdline"])
+        if runs_module(p.info.get("cmdline"), "mnemostroma.integration.mcp_stdio_adapter")
+        and uses_our_home(p)
+    ]
 
     if not pids:
         _stopped_adapters_seen_at.clear()
@@ -305,7 +346,10 @@ def _check_stale_adapters(threshold_sec: int) -> None:
         try:
             with open(f"/proc/{pid}/stat") as f:
                 stat_field = f.read().split(")", 1)[1].split()[0]
-        except Exception:
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # exited between the scan and the read
+        except (OSError, IndexError) as e:
+            logger.debug("cannot read state of PID %d: %r", pid, e)
             continue
 
         if stat_field != "T":
@@ -414,8 +458,7 @@ async def run() -> None:
 
         # Periodic duplicate sweep — runs even when daemon appears healthy
         if _iteration % 4 == 0:
-            if _kill_all_daemon_instances(known_pid=_read_daemon_pid()) > 0:
-                _clean_socket()
+            await _sweep_duplicates()
 
         await asyncio.gather(  # PATCH-WD-2026-05-17
             _check_daemon(hb_timeout),

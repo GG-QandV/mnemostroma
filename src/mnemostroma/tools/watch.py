@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import curses
 import json
 import os
@@ -85,15 +86,14 @@ def _read_budget() -> float:
 def _proc_status(pid: str, proc_root: str = "/proc") -> tuple:
     """(rss_kb, swap_kb) from /proc/<pid>/status. (0, 0) on any failure."""
     rss = swap = 0
-    try:
+    # Process may exit between listing and reading /proc/<pid>/status (expected race).
+    with contextlib.suppress(OSError, ValueError, IndexError):
         with open(f"{proc_root}/{pid}/status", encoding="utf-8") as f:
             for line in f:
                 if line.startswith("VmRSS:"):
                     rss = int(line.split()[1])
                 elif line.startswith("VmSwap:"):
                     swap = int(line.split()[1])
-    except Exception:
-        pass
     return rss, swap
 
 def _cgroup_file(cg_rel: str, name: str) -> str | None:
@@ -120,14 +120,17 @@ def _memory_snapshot(proc_root: str = "/proc") -> dict:
     except Exception:
         self_pid = None
     daemon_pid = None
-    try:
+    # procfs unavailable/unreadable this tick: UI renders measured-so-far (expected).
+    with contextlib.suppress(OSError, ValueError):
         for pid in os.listdir(proc_root):
             if not pid.isdigit() or (self_pid is not None and pid == self_pid):
                 continue
-            try:
+            raw = b""
+            # Pid may exit (or be unreadable) between listing and open (expected race).
+            with contextlib.suppress(OSError):
                 with open(f"{proc_root}/{pid}/cmdline", "rb") as f:
                     raw = f.read()
-            except Exception:
+            if not raw:
                 continue
             # Strict token match: "-m mnemostroma" (module form) or a direct
             # "<venv>/bin/mnemostroma" script. A bare substring would also catch
@@ -147,13 +150,12 @@ def _memory_snapshot(proc_root: str = "/proc") -> dict:
             out["swap_mb"] += swap / 1024
             if daemon_pid is None and parts[-1] == b"run":
                 daemon_pid = pid
-    except Exception:
-        pass
     out["rss_mb"] = round(out["rss_mb"], 1)
     out["swap_mb"] = round(out["swap_mb"], 1)
     if daemon_pid:
         out["daemon_pid"] = int(daemon_pid)
-        try:
+        # cgroup files are optional (may be absent/unreadable); fields stay None.
+        with contextlib.suppress(OSError, ValueError):
             cg_rel = None
             with open(f"{proc_root}/{daemon_pid}/cgroup", encoding="utf-8") as f:
                 for line in f:
@@ -178,8 +180,6 @@ def _memory_snapshot(proc_root: str = "/proc") -> dict:
                 cap = _cgroup_file(cg_rel, "memory.max")
                 if cap and cap.isdigit():
                     out["cap_mb"] = round(int(cap) / 1048576, 1)
-        except Exception:
-            pass
     return out
 
 class WatchUI:
@@ -388,7 +388,9 @@ async def run_watch_curses(stdscr, db_path: Path, interval: int, window_sec: int
 def run_watch(db_path: Path, interval: int = 2, window_sec: int = 30):
     """Main watch loop. Falls back to text mode if curses unavailable."""
     try:
-        asyncio.run(curses.wrapper(run_watch_curses, db_path, interval, window_sec))
+        # curses.wrapper ends the terminal (endwin) when its callable returns,
+        # so the coroutine must be driven to completion inside the wrapper.
+        curses.wrapper(lambda stdscr: asyncio.run(run_watch_curses(stdscr, db_path, interval, window_sec)))
     except (KeyboardInterrupt, SystemExit):
         pass
     except Exception as e:

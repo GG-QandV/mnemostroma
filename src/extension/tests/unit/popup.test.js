@@ -39,6 +39,7 @@ describe('popup.js unit tests', () => {
       <span id="footer-version"></span>
       <a id="docs-link"></a>
       <a id="mcp-link"></a>
+      <div id="tunnel-stopped"></div><div id="tunnel-starting"></div><div id="tunnel-running"></div>
     `;
 
     vi.resetAllMocks();
@@ -124,8 +125,8 @@ describe('popup.js unit tests', () => {
     const sitesList = document.getElementById('sites-list');
     const checkboxes = sitesList.querySelectorAll('input[type="checkbox"]');
     
-    // В списке должно быть 5 поддерживаемых сайтов
-    expect(checkboxes.length).toBe(5);
+    // One toggle for every hostname the service worker checks
+    expect(checkboxes.length).toBe(10);
 
     const claudeCheckbox = Array.from(checkboxes).find(cb => cb.dataset.site === 'claude.ai');
     expect(claudeCheckbox).toBeDefined();

@@ -33,11 +33,12 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 import uvicorn
 from mnemostroma.core.log_filters import quiet_uvicorn_shutdown
+from mnemostroma.integration.body_limit import MIB, BodyLimitMiddleware
 from mcp.server import NotificationOptions, Server as MCPServer
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server import Server
@@ -56,7 +57,18 @@ from starlette.routing import Route
 
 from mnemostroma.integration.tunnel.token import get_or_create_tunnel_token
 
-from .common import is_local_owner_request, safe_ipc_call
+from .common import (
+    LOCAL_CORS_ORIGIN_REGEX,
+    link_token,
+    query_has_token,
+    without_token_params,
+    request_has_token,
+    token_matches,
+    is_local_owner_request,
+    safe_ipc_call,
+    tool_failure,
+    tool_result_text,
+)
 from .mcp_stdio_adapter import _TOOLS
 
 logger: logging.Logger = logging.getLogger("mnemostroma.integration.mcp_oauth_adapter")
@@ -64,12 +76,218 @@ logger: logging.Logger = logging.getLogger("mnemostroma.integration.mcp_oauth_ad
 # ── In-memory OAuth state ─────────────────────────────────────────────────────
 _clients: dict[str, dict[str, Any]] = {}
 _codes:   dict[str, dict[str, Any]] = {}
-_tokens:  dict[str, dict[str, Any]] = {}
-# Authorization requests waiting for the owner: request_id -> validated parameters.
-_pending: dict[str, dict[str, Any]] = {}
+_tokens:  dict[str, dict[str, Any]] = {}   # sha256 of the access token -> record
+_grants:  dict[str, dict[str, Any]] = {}   # one approval by the owner; holds the refresh token
 PENDING_REQUEST_TTL_SEC: int = 300
-PENDING_REQUEST_LIMIT: int = 100
+FAILURES_PER_REQUEST: int = 5
+_FAILURE_RECORD_LIMIT: int = 10_000
+# A consent secret set by hand below this length also gets a global failure limit.
+_STRONG_SECRET_LEN: int = 16
+UNAPPROVED_CLIENT_TTL_SEC: int = 86_400
+UNAPPROVED_CLIENT_LIMIT: int = 1000
 
+
+class _RateLimit:
+    """At most `limit` events per `window` seconds, process-wide."""
+
+    def __init__(self, limit: int, window: float = 60.0) -> None:
+        self.limit, self.window = limit, window
+        self.events: list[float] = []
+
+    def exhausted(self) -> bool:
+        now = time.monotonic()
+        self.events = [t for t in self.events if now - t < self.window]
+        return len(self.events) >= self.limit
+
+    def allow(self) -> bool:
+        if self.exhausted():
+            return False
+        self.events.append(time.monotonic())
+        return True
+
+
+# Short window: it only has to keep a flood from flushing fresh registrations within seconds.
+_register_limit = _RateLimit(10, window=1.0)
+_secret_failures = _RateLimit(10)
+
+# A pending authorization is not stored: the consent form carries it, signed. No amount of
+# foreign traffic can push out the request the owner is answering.
+_REQUEST_KEY = secrets.token_bytes(32)
+_failed_requests: dict[str, tuple[int, float]] = {}  # nonce -> (wrong secrets, expires)
+_spent_requests: dict[str, float] = {}               # nonce -> expires (approved once)
+
+
+def _seal_request(entry: dict[str, Any]) -> str:
+    body = base64.urlsafe_b64encode(json.dumps(entry).encode()).decode()
+    return f"{body}.{hmac.new(_REQUEST_KEY, body.encode(), hashlib.sha256).hexdigest()}"
+
+
+def _open_request(request_id: str) -> dict[str, Any] | None:
+    """The pending request behind a consent form, or None if forged, expired or used up."""
+    body, _, mac = request_id.rpartition(".")
+    expected = hmac.new(_REQUEST_KEY, body.encode(), hashlib.sha256).hexdigest()
+    if not body or not hmac.compare_digest(mac.encode(), expected.encode()):
+        return None
+    entry: dict[str, Any] = json.loads(base64.urlsafe_b64decode(body))
+    nonce = entry["nonce"]
+    if time.time() > entry["expires"] or nonce in _spent_requests:
+        return None
+    if _failed_requests.get(nonce, (0, 0.0))[0] >= FAILURES_PER_REQUEST:
+        return None
+    return entry
+
+
+def _count_failure(entry: dict[str, Any]) -> int:
+    now = time.time()
+    for nonce in [n for n, (_, exp) in _failed_requests.items() if exp < now]:
+        del _failed_requests[nonce]
+    count = _failed_requests.get(entry["nonce"], (0, 0.0))[0] + 1
+    _failed_requests[entry["nonce"]] = (count, entry["expires"])
+    while len(_failed_requests) > _FAILURE_RECORD_LIMIT:
+        del _failed_requests[next(iter(_failed_requests))]
+    return count
+
+
+def _spend_request(entry: dict[str, Any]) -> None:
+    now = time.time()
+    for nonce in [n for n, exp in _spent_requests.items() if exp < now]:
+        del _spent_requests[nonce]
+    _spent_requests[entry["nonce"]] = entry["expires"]
+
+
+def _client_expired(record: dict[str, Any], now: float) -> bool:
+    return not record.get("approved") and now - record.get("created", now) > UNAPPROVED_CLIENT_TTL_SEC
+
+
+def _get_client(client_id: str) -> dict[str, Any] | None:
+    record = _clients.get(client_id)
+    if record is None or _client_expired(record, time.time()):
+        return None
+    return record
+
+
+def _add_client(client_id: str, record: dict[str, Any]) -> None:
+    """A client the owner has not approved: expires, and the oldest goes when the table is full."""
+    now = time.time()
+    for cid in [c for c, r in _clients.items() if _client_expired(r, now)]:
+        del _clients[cid]
+    unapproved = [c for c, r in _clients.items() if not r.get("approved")]
+    for cid in unapproved[: max(0, len(unapproved) - UNAPPROVED_CLIENT_LIMIT + 1)]:
+        del _clients[cid]
+    _clients[client_id] = {**record, "created": now}
+
+
+def _approve_client(client_id: str, record: dict[str, Any]) -> None:
+    """Approved by the owner: never evicted by registrations of others."""
+    _clients[client_id] = {**record, "approved": True}
+
+
+def _secret_hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+# ── What survives a restart ──────────────────────────────────────────────────
+# Approved clients, access tokens and grants. Secrets are stored only as hashes.
+_state_path: Path | None = None  # set by load_state(); tests and imports write nothing
+
+
+def _owner_mark() -> str:
+    """Changes with the consent secret: a new secret withdraws every earlier approval."""
+    return hmac.new(b"mnemostroma oauth state v1", get_consent_secret().encode(), hashlib.sha256).hexdigest()
+
+
+def load_state(path: Path) -> None:
+    """Restore approvals from ``path`` and keep them there from now on."""
+    global _state_path
+    _state_path = path
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["owner"] != _owner_mark():
+            logger.info("the consent secret has changed: clients must be approved again")
+            return
+        clients, tokens, grants = (dict(data[k]) for k in ("clients", "tokens", "grants"))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logger.warning("saved OAuth state is unusable, clients must be approved again: %s", type(e).__name__)
+        return
+    _clients.update(clients)
+    _tokens.update(tokens)
+    _grants.update(grants)
+    _drop_expired()
+
+
+def _drop_expired() -> None:
+    now = time.time()
+    for store in (_tokens, _grants):
+        for key in [k for k, r in store.items() if r["expires"] < now]:
+            del store[key]
+    in_use = {r["client_id"] for r in (*_tokens.values(), *_grants.values(), *_codes.values())}
+    for cid in [c for c, r in _clients.items() if r.get("approved") and c not in in_use]:
+        del _clients[cid]
+
+
+def _save_state() -> None:
+    _drop_expired()
+    if _state_path is None:
+        return
+    data = {
+        "owner": _owner_mark(), "tokens": _tokens, "grants": _grants,
+        "clients": {c: r for c, r in _clients.items() if r.get("approved")},
+    }
+    tmp = _state_path.with_name(_state_path.name + ".tmp")
+    try:
+        tmp.unlink(missing_ok=True)
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, _state_path)
+    except OSError as e:
+        logger.warning("OAuth state not saved, clients will need a new approval after a restart: %s", e)
+
+
+def _issue_tokens(client_id: str, grant_id: str | None = None) -> dict[str, Any]:
+    """A new access token and the next refresh token of the grant."""
+    now = time.time()
+    grant_id = grant_id or secrets.token_urlsafe(16)
+    refresh = secrets.token_urlsafe(32)
+    grant = _grants.setdefault(grant_id, {"client_id": client_id, "refresh": None})
+    grant.update(previous=grant["refresh"], refresh=_secret_hash(refresh), rotated=now,
+                 expires=now + REFRESH_TOKEN_TTL_SEC)
+    access = secrets.token_urlsafe(32)
+    _tokens[_secret_hash(access)] = {
+        "client_id": client_id, "expires": now + ACCESS_TOKEN_TTL_SEC, "grant": grant_id,
+    }
+    _save_state()
+    return {"access_token": access, "token_type": "bearer", "expires_in": ACCESS_TOKEN_TTL_SEC,
+            "refresh_token": f"{grant_id}.{refresh}"}
+
+
+def _revoke_grant(grant_id: str) -> None:
+    _grants.pop(grant_id, None)
+    for key in [k for k, r in _tokens.items() if r.get("grant") == grant_id]:
+        del _tokens[key]
+    _save_state()
+
+
+def _refresh_grant(refresh_token: str, client_id: str) -> dict[str, Any] | None:
+    """Exchange a refresh token; a second use of an old one means theft and ends the grant."""
+    grant_id, _, secret = refresh_token.partition(".")
+    grant = _grants.get(grant_id)
+    if grant is None or grant["client_id"] != client_id or grant["expires"] < time.time():
+        return None
+    digest = _secret_hash(secret)
+    is_retry = (grant.get("previous") is not None
+                and hmac.compare_digest(digest, grant["previous"])
+                and time.time() - grant["rotated"] < REFRESH_RETRY_SEC)
+    if not is_retry and not hmac.compare_digest(digest, grant["refresh"]):
+        logger.warning("an old refresh token was used again: the approval is withdrawn")
+        _revoke_grant(grant_id)
+        return None
+    return _issue_tokens(client_id, grant_id)
+
+
+REFRESH_TOKEN_TTL_SEC: int = 30 * 86_400  # counted from the last use
+REFRESH_RETRY_SEC: int = 30               # the reply to a refresh may be lost on the way
 # PATCH (C8, C11): TTL caps lowered per OAuth 2.1 hardening guidance.
 ACCESS_TOKEN_TTL_SEC: int = 1800          # was 3600
 AUTHORIZATION_CODE_TTL_SEC: int = 60      # was 300
@@ -86,7 +304,8 @@ TOKEN: str = ""
 
 
 def _validate_oauth_token(token: str) -> bool:
-    return bool(token and token in _tokens and time.time() < _tokens[token]["expires"])
+    record = _tokens.get(_secret_hash(token)) if token else None
+    return record is not None and time.time() < record["expires"]
 
 
 # ── Route config (Sprint+1) ──────────────────────────────────────────────────
@@ -117,7 +336,11 @@ class FullRouteConfig:
 
 
 def _validate_route_config(data: dict) -> None:
+    if not isinstance(data, dict) or not isinstance(data.get("routes", {}), dict):
+        raise ValueError("routes.json and its 'routes' must be JSON objects")
     for path, cfg in data.get("routes", {}).items():
+        if not isinstance(cfg, dict):
+            raise ValueError(f"routes[{path}] must be an object, got {type(cfg).__name__}")
         auth = cfg.get("auth")
         if not isinstance(auth, list):
             raise ValueError(f"routes[{path}].auth must be a list, got {type(auth).__name__}")
@@ -142,7 +365,7 @@ def load_route_config(path: Path | None = None) -> FullRouteConfig:
         return FullRouteConfig(routes=dict(DEFAULT_ROUTES), watcher=WatcherConfig())
     data = json.loads(routes_path.read_text(encoding="utf-8"))
     _validate_route_config(data)
-    wc = data.get("watcher", {})
+    wc = data.get("watcher") or {}
     watcher = WatcherConfig(
         interval=wc.get("interval", 2.0),
         backend=wc.get("backend", "auto"),
@@ -222,7 +445,7 @@ class RouteRegistry:
         for pattern, entry in snapshot.items():
             if "{" in pattern:
                 prefix = pattern.split("{")[0].rstrip("/")
-                if path.startswith(prefix):
+                if path == prefix or path.startswith(prefix + "/"):
                     return entry
         return None
 
@@ -260,25 +483,14 @@ class AuthSelector:
             if mode == AuthMode.NONE:
                 return True
             if mode == AuthMode.BEARER:
-                bearer = request.headers.get("Authorization", "")
-                api_key_header = request.headers.get("api-key", "")
-                query_token = request.query_params.get("token", "")
-                api_key_param = request.query_params.get("api_key", "")
-                valid_token = get_or_create_tunnel_token()
-                if (
-                    bearer == f"Bearer {valid_token}"
-                    or api_key_header == valid_token
-                    or query_token == valid_token
-                    or api_key_param == valid_token
-                ):
+                if request_has_token(request, get_or_create_tunnel_token(), "token", "api_key"):
                     return True
             if mode == AuthMode.API_KEY:
-                api_key_param = request.query_params.get("api_key", "")
-                api_key_header = request.headers.get("api-key", "")
-                supplied = api_key_param or api_key_header
+                expected = get_or_create_tunnel_token()
                 # SPEC perplexity_connector_settings v1.0, Fix 1: absent key → CLOSED
                 # (раньше absent → True «open access» — фейковая безопасность)
-                if supplied and supplied == get_or_create_tunnel_token():
+                if (token_matches(request.headers.get("api-key"), expected)
+                        or query_has_token(request, expected, "api_key")):
                     return True  # valid key → allow
                 # absent or invalid key → fall through to next mode (→ 401)
             if mode == AuthMode.OAUTH:
@@ -348,7 +560,7 @@ class OAuthTokenMiddleware:
         if scope["type"] == "http":
             headers = dict(scope.get("headers", []))
             auth = headers.get(b"authorization", b"").decode()
-            if auth.startswith("Bearer "):
+            if auth[:7].lower() == "bearer ":
                 scope["oauth_token"] = auth[7:]
         await self.app(scope, receive, send)
 
@@ -414,14 +626,12 @@ def _make_mcp_server() -> MCPServer:
     async def call_tool(name: str, arguments: dict) -> list[TextContent]:
         try:
             result = await safe_ipc_call(name, arguments)
-            text = json.dumps(
-                result if isinstance(result, (dict, list)) else {"result": result},
-                default=str,
-                ensure_ascii=False,
-            )
-            return [TextContent(type="text", text=text)]
         except Exception as exc:
-            return [TextContent(type="text", text=json.dumps({"error": str(exc)}))]
+            # tool errors may quote the arguments, i.e. memory content
+            detail = exc if isinstance(exc, (ConnectionError, TimeoutError)) else ""
+            logger.error("call_tool %r failed: %s %s", name, type(exc).__name__, detail)
+            raise tool_failure(exc) from None
+        return [TextContent(type="text", text=tool_result_text(result))]
 
     return srv
 
@@ -521,7 +731,7 @@ async def oauth_metadata(request: Request) -> JSONResponse:
         "token_endpoint": f"{base}/token",
         "registration_endpoint": f"{base}/register",
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
     })
@@ -549,18 +759,43 @@ async def register(request: Request) -> JSONResponse:
         data: dict[str, Any] = await request.json()
     except Exception:
         return JSONResponse({"error": "invalid_request"}, status_code=400)
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "invalid_request"}, status_code=400)
+    redirect_uris = data.get("redirect_uris")
+    if not _valid_redirect_uris(redirect_uris):
+        return JSONResponse(
+            {"error": "invalid_redirect_uri", "error_description": "redirect_uris must be a list of absolute URIs"},
+            status_code=400,
+        )
+    if not _register_limit.allow():
+        return JSONResponse({"error": "too_many_requests"}, status_code=429)
+
+    auth_method = "none" if data.get("token_endpoint_auth_method") == "none" else "client_secret_post"
     client_id: str = secrets.token_urlsafe(16)
-    client_secret: str = secrets.token_urlsafe(32)
-    _clients[client_id] = {
-        "client_secret": client_secret,
-        "redirect_uris": data.get("redirect_uris", []),
-    }
-    return JSONResponse({
+    reply: dict[str, Any] = {
         "client_id": client_id,
-        "client_secret": client_secret,
-        "redirect_uris": data.get("redirect_uris", []),
-        "token_endpoint_auth_method": "client_secret_post",
-    }, status_code=201)
+        "redirect_uris": redirect_uris,
+        "token_endpoint_auth_method": auth_method,
+    }
+    record: dict[str, Any] = {"redirect_uris": list(redirect_uris)}
+    if auth_method == "client_secret_post":  # public clients rely on PKCE alone
+        reply["client_secret"] = secrets.token_urlsafe(32)
+        record["client_secret_sha256"] = _secret_hash(reply["client_secret"])
+    _add_client(client_id, record)
+    return JSONResponse(reply, status_code=201)
+
+
+def _valid_redirect_uris(value: Any) -> bool:
+    """A non-empty list of absolute URIs; schemes that run code in the browser are refused."""
+    if not isinstance(value, list) or not 0 < len(value) <= 10:
+        return False
+    for uri in value:
+        if not isinstance(uri, str) or len(uri) > 2000 or any(c <= " " for c in uri):
+            return False
+        scheme = urlsplit(uri).scheme.lower()
+        if not scheme or scheme in {"javascript", "data", "vbscript", "file"}:
+            return False
+    return True
 
 
 # ── /authorize — PKCE S256 ──────────────────────────────────────────────────
@@ -583,7 +818,7 @@ async def authorize(request: Request) -> Response:
     # with no validation — an attacker could redirect the authorization code
     # to an arbitrary domain (open redirect / code theft).
     client_id = p["client_id"]
-    registered_client = _clients.get(client_id)
+    registered_client = _get_client(client_id)
     if registered_client is None:
         return JSONResponse({"error": "invalid_client"}, status_code=400)
     if p["redirect_uri"] not in registered_client.get("redirect_uris", []):
@@ -595,20 +830,17 @@ async def authorize(request: Request) -> Response:
             status_code=400,
         )
 
-    now = time.time()
-    for rid in [r for r, e in _pending.items() if e["expires"] < now]:
-        del _pending[rid]
-    while len(_pending) >= PENDING_REQUEST_LIMIT:
-        del _pending[next(iter(_pending))]
-
-    request_id = secrets.token_urlsafe(32)
-    _pending[request_id] = {
+    request_id = _seal_request({
+        "nonce": secrets.token_urlsafe(16),
         "client_id": client_id,
+        # the client as registered, so that approval survives its eviction
+        "client": {k: registered_client[k] for k in ("redirect_uris", "client_secret_sha256")
+                   if k in registered_client},
         "pkce_challenge": p["code_challenge"],
         "redirect_uri": p["redirect_uri"],
         "state": p.get("state", ""),
-        "expires": now + PENDING_REQUEST_TTL_SEC,
-    }
+        "expires": time.time() + PENDING_REQUEST_TTL_SEC,
+    })
     get_consent_secret()  # create the file before the owner is asked for it
     return _consent_page(request_id, p["redirect_uri"])
 
@@ -650,21 +882,34 @@ def _consent_page(request_id: str, redirect_uri: str, error: str = "") -> Respon
     )
 
 
+def _dead_request_page(message: str) -> Response:
+    return Response(f"<html><body><h2>{message}</h2></body></html>", status_code=400, media_type="text/html")
+
+
 async def authorize_confirm(request: Request) -> Response:
     """The only place where an authorization code is created: after the owner's secret."""
     form: Any = await request.form() if request.method == "POST" else {}
     request_id = str(form.get("request_id", ""))
-    entry = _pending.get(request_id)
-    if not entry or time.time() > entry["expires"]:
-        page = "<html><body><h2>Invalid or expired authorization request.</h2></body></html>"
-        return Response(page, status_code=400, media_type="text/html")
+    entry = _open_request(request_id)
+    if not entry:
+        return _dead_request_page("Invalid or expired authorization request.")
 
+    consent_secret = get_consent_secret()
+    weak = len(consent_secret) < _STRONG_SECRET_LEN
+    if weak and _secret_failures.exhausted():
+        return JSONResponse({"error": "too_many_requests"}, status_code=429)
     supplied = str(form.get("secret", "")).strip()
-    if not hmac.compare_digest(supplied.encode(), get_consent_secret().encode()):
+    if not hmac.compare_digest(supplied.encode(), consent_secret.encode()):
         logger.warning("OAuth approval refused: wrong secret (client %s)", entry["client_id"])
+        if weak:
+            logger.warning("oauth_consent_secret is shorter than %d characters", _STRONG_SECRET_LEN)
+            _secret_failures.allow()
+        if _count_failure(entry) >= FAILURES_PER_REQUEST:
+            return _dead_request_page("Too many wrong secrets. Start the connection again.")
         return _consent_page(request_id, entry["redirect_uri"], "Wrong secret.")
 
-    del _pending[request_id]
+    _spend_request(entry)
+    _approve_client(entry["client_id"], entry["client"])
     code: str = secrets.token_urlsafe(32)
     _codes[code] = {
         "client_id": entry["client_id"],
@@ -683,13 +928,29 @@ async def authorize_confirm(request: Request) -> Response:
 
 # ── /token — code → access_token ─────────────────────────────────────────────
 
+def _client_authenticated(client_id: str, client_secret: str) -> bool:
+    """A known client; one that was given a secret must present it."""
+    client = _get_client(client_id)
+    if client is None:
+        return False
+    expected = client.get("client_secret_sha256")
+    return not expected or hmac.compare_digest(_secret_hash(client_secret), expected)
+
+
 async def token(request: Request) -> JSONResponse:
     form: Any = await request.form()
 
-    # PATCH (C4): explicit grant_type check. Only authorization_code is
-    # supported by this adapter today; anything else (including the
+    # PATCH (C4): explicit grant_type check; anything else (including the
     # abolished "password" grant) is rejected with the correct OAuth error.
     grant_type: str = form.get("grant_type", "authorization_code")
+    if grant_type == "refresh_token":
+        client_id = str(form.get("client_id") or "")
+        if not _client_authenticated(client_id, str(form.get("client_secret") or "")):
+            return JSONResponse({"error": "invalid_client"}, status_code=401)
+        issued = _refresh_grant(str(form.get("refresh_token") or ""), client_id)
+        if issued is None:
+            return JSONResponse({"error": "invalid_grant"}, status_code=400)
+        return JSONResponse(issued, headers={"Cache-Control": "no-store"})
     if grant_type != "authorization_code":
         return JSONResponse({"error": "unsupported_grant_type"}, status_code=400)
 
@@ -720,33 +981,15 @@ async def token(request: Request) -> JSONResponse:
     # auth method in its metadata but never actually read or checked
     # client_secret here — anyone holding a valid (code, verifier) pair
     # succeeded regardless of whether they knew the client's secret.
-    registered_client = _clients.get(entry["client_id"])
-    client_secret_supplied = form.get("client_secret")
-    expected_secret = registered_client.get("client_secret") if registered_client else None
-    if expected_secret:
-        supplied = str(client_secret_supplied or "")
-        if not hmac.compare_digest(supplied, expected_secret):
-            return JSONResponse({"error": "invalid_client"}, status_code=401)
-
-    access_token: str = secrets.token_urlsafe(32)
-    _tokens[access_token] = {
-        "client_id": entry["client_id"],
-        "expires": time.time() + ACCESS_TOKEN_TTL_SEC,  # PATCH (C8): 1800s, was 3600s
-    }
-    response = JSONResponse({
-        "access_token": access_token,
-        "token_type": "bearer",
-        "expires_in": ACCESS_TOKEN_TTL_SEC,
-    })
-    response.headers["Cache-Control"] = "no-store"  # PATCH (C13)
-    return response
+    if not _client_authenticated(entry["client_id"], str(form.get("client_secret") or "")):
+        return JSONResponse({"error": "invalid_client"}, status_code=401)
+    return JSONResponse(_issue_tokens(entry["client_id"]), headers={"Cache-Control": "no-store"})
 
 
 # ── proxy-mcp: generic HTTP pass-through to upstream MCP server ──────────────
 
 def _make_proxy_mcp_handler(upstream: str):
     """Returns ASGI handler that proxies Streamable HTTP MCP requests to upstream."""
-    _STRIP_REQ  = {"host", "content-length", "transfer-encoding"}
     _STRIP_RESP = {"content-length", "content-encoding", "transfer-encoding",
                    "connection", "keep-alive", "server", "date"}
 
@@ -754,23 +997,33 @@ def _make_proxy_mcp_handler(upstream: str):
         request = Request(scope, receive)
         method  = request.method
         body    = await request.body() if method in ("POST", "PUT", "PATCH") else None
-        headers = {k: v for k, v in request.headers.items() if k.lower() not in _STRIP_REQ}
+        headers = _upstream_headers(request)
         url     = upstream.rstrip("/") + "/mcp"
 
-        async with httpx.AsyncClient(timeout=60) as client:
-            upstream_resp = await client.request(
-                method, url, content=body, headers=headers,
-            )
+        # GET opens the event stream of the session: silence there is normal.
+        timeout = httpx.Timeout(60, read=None if method == "GET" else 60)
+        client = httpx.AsyncClient(timeout=timeout)
+        try:
+            upstream_resp = await client.send(
+                client.build_request(method, url, content=body, headers=headers), stream=True)
+        except Exception as e:
+            await client.aclose()
+            logger.warning("proxy-mcp upstream failed: %s", type(e).__name__)
+            timed_out = isinstance(e, httpx.TimeoutException)
+            error = JSONResponse({"error": "gateway_timeout" if timed_out else "bad_gateway"},
+                                 status_code=504 if timed_out else 502)
+            await error(scope, receive, send)
+            return
 
         resp_headers = {k: v for k, v in upstream_resp.headers.items()
                         if k.lower() not in _STRIP_RESP}
-        response = Response(
-            content=upstream_resp.content,
-            status_code=upstream_resp.status_code,
-            headers=resp_headers,
-            media_type=upstream_resp.headers.get("content-type"),
-        )
-        await response(scope, receive, send)
+        try:
+            response = StreamingResponse(
+                upstream_resp.aiter_bytes(), status_code=upstream_resp.status_code, headers=resp_headers)
+            await response(scope, receive, send)
+        finally:
+            await upstream_resp.aclose()
+            await client.aclose()
 
     return handle
 
@@ -784,6 +1037,17 @@ def _clean_response_headers(upstream_headers: dict[str, str]) -> dict[str, str]:
         "proxy-authorization", "te", "trailer", "upgrade", "server", "date",
     }
     return {k: v for k, v in upstream_headers.items() if k.lower() not in exclude}
+
+
+# Credentials of this server: they open the memory and are no business of an upstream.
+_UNFORWARDED_REQUEST_HEADERS = {
+    "host", "content-length", "transfer-encoding", "connection",
+    "authorization", "api-key", "cookie", "proxy-authorization",
+}
+
+
+def _upstream_headers(request: Request) -> dict[str, str]:
+    return {k: v for k, v in request.headers.items() if k.lower() not in _UNFORWARDED_REQUEST_HEADERS}
 
 
 async def proxy_sse(request: Request) -> Response:
@@ -802,7 +1066,7 @@ async def proxy_sse(request: Request) -> Response:
                     async for chunk in upstream.aiter_bytes():
                         yield chunk
         except Exception as e:
-            logger.error("Error in /sse proxy stream: %s", e)
+            logger.error("Error in /sse proxy stream: %s", type(e).__name__)
 
     return StreamingResponse(
         stream_generator(),
@@ -818,8 +1082,8 @@ async def proxy_messages(request: Request) -> Response:
     if internal_token:
         headers["Authorization"] = f"Bearer {internal_token}"
     target = f"{MCP_SSE_UPSTREAM}/messages/"
-    if request.url.query:
-        target += f"?{request.url.query}"
+    if query := without_token_params(request.url.query):
+        target += f"?{query}"
     try:
         async with httpx.AsyncClient() as client:
             upstream = await client.request(
@@ -832,8 +1096,8 @@ async def proxy_messages(request: Request) -> Response:
             headers=_clean_response_headers(dict(upstream.headers)),
         )
     except Exception as e:
-        logger.error("Failed to proxy /messages request: %s", e)
-        return JSONResponse({"error": "bad_gateway", "message": str(e)}, status_code=502)
+        logger.error("Failed to proxy /messages request: %s", type(e).__name__)
+        return JSONResponse({"error": "bad_gateway"}, status_code=502)
 
 
 def _get_internal_token() -> str:
@@ -843,6 +1107,11 @@ def _get_internal_token() -> str:
 # ── /health — включает mcpConfirmed для тестов SPEC ──────────────────────────
 
 async def health(request: Request) -> JSONResponse:
+    # Open to anyone, including through the tunnel: routes and reload errors need the token.
+    alive = {"status": "ok", "mcpConfirmed": True, "daemon": "ok"}
+    if not request_has_token(request, get_or_create_tunnel_token()):
+        return JSONResponse(alive)
+
     app = request.scope.get("app", {})
     registry = getattr(app.state, "registry", None) if hasattr(app.state, "registry") else None
     metrics = getattr(app.state, "metrics", None) if hasattr(app.state, "metrics") else None
@@ -865,9 +1134,7 @@ async def health(request: Request) -> JSONResponse:
     }
 
     return JSONResponse({
-        "status": "ok",
-        "mcpConfirmed": True,
-        "daemon": "ok",
+        **alive,
         "routes": {
             "active_count": active_count,
             "paths": paths,
@@ -890,7 +1157,7 @@ def _read_tunnel_token() -> str | None:
 
 async def _probe_daemon_status() -> str:
     try:
-        await safe_ipc_call("health")
+        await safe_ipc_call("ctx_active", {})
         return "ok"
     except Exception:
         return "unreachable"
@@ -910,7 +1177,7 @@ async def handle_mcp_config(request: Request) -> JSONResponse:
         has_bearer = "bearer" in auth_modes
 
         if has_bearer and not has_oauth and tunnel_token and base_url:
-            full_url = f"{base_url}?api_key={tunnel_token}"
+            full_url = f"{base_url}?api_key={link_token(tunnel_token)}"
         else:
             full_url = base_url
 
@@ -935,23 +1202,27 @@ async def handle_mcp_config(request: Request) -> JSONResponse:
 
 async def proxy_to_cm(request: Request) -> Response:
     path = request.url.path.removeprefix("/context-manager") or "/"
+    if not path.startswith("/"):  # anything else would rewrite the upstream authority
+        return JSONResponse({"error": "not_found"}, status_code=404)
     target = f"{CM_UPSTREAM}{path}"
-    if request.url.query:
-        target += f"?{request.url.query}"
+    if query := without_token_params(request.url.query):
+        target += f"?{query}"
     try:
         async with httpx.AsyncClient() as client:
             upstream = await client.request(
                 method=request.method, url=target,
-                headers={k: v for k, v in request.headers.items() if k.lower() not in ("host", "authorization")},
+                headers=_upstream_headers(request),
                 content=await request.body(), timeout=30,
             )
-        return Response(content=upstream.content, status_code=upstream.status_code, headers=dict(upstream.headers))
+        return Response(content=upstream.content, status_code=upstream.status_code,
+                        headers=_clean_response_headers(dict(upstream.headers)))
     except httpx.ConnectError:
         return JSONResponse({"error": "bad_gateway", "message": "context-manager unavailable"}, status_code=502)
     except httpx.TimeoutException:
         return JSONResponse({"error": "gateway_timeout", "message": "context-manager timeout"}, status_code=504)
     except Exception as e:
-        return JSONResponse({"error": "bad_gateway", "message": str(e)}, status_code=502)
+        logger.warning("context-manager proxy failed: %s", type(e).__name__)
+        return JSONResponse({"error": "bad_gateway"}, status_code=502)
 
 
 # ── Handler map & config-to-entries (Sprint+2) ────────────────────────────────
@@ -967,16 +1238,16 @@ async def tunnel_status(request: Request) -> JSONResponse:
     if url_file.exists():
         try:
             url = url_file.read_text(encoding="utf-8").strip() or None
-        except Exception:
-            pass
+        except (OSError, UnicodeDecodeError) as e:
+            logger.warning("tunnel status: cannot read %s: %s", url_file.name, e)
 
     if pid_file.exists():
         try:
             import psutil
             pid = int(pid_file.read_text(encoding="utf-8").strip())
             pid_alive = psutil.pid_exists(pid)
-        except Exception:
-            pass
+        except (OSError, ValueError, ImportError) as e:
+            logger.warning("tunnel status: cannot check %s: %s", pid_file.name, e)
 
     active = bool(url) and (not pid_file.exists() or pid_alive)
 
@@ -1076,7 +1347,7 @@ def _config_to_entries(routes: dict) -> dict[str, RouteEntry]:
 def _mtime(path: Path) -> float:
     try:
         return path.stat().st_mtime
-    except FileNotFoundError:
+    except OSError:  # absent, or unreadable for now: the watcher must outlive that
         return 0.0
 
 
@@ -1213,12 +1484,14 @@ class RouteFileWatcher:
         interval: float = 2.0,
         backend: WatchBackend | None = None,
         metrics: ReloadMetrics | None = None,
+        on_reload: Callable[[FullRouteConfig], None] | None = None,
     ):
         self.path = path
         self.registry = registry
         self.interval = interval
         self.backend = backend or PollingBackend()
         self.metrics = metrics
+        self.on_reload = on_reload
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
@@ -1246,19 +1519,26 @@ class RouteFileWatcher:
             all_entries = dict(_SERVICE_ENTRIES)
             all_entries.update(new_entries)
             self.registry.update(all_entries)
+            if self.on_reload:
+                self.on_reload(new_full)
             if self.metrics:
                 self.metrics.record_success()
             logger.info("routes.json reloaded: %d routes", len(new_entries))
-        except (ValueError, json.JSONDecodeError) as e:
+        except Exception as e:
+            # an OSError message carries the home directory, and /health is public
+            message = str(e) if isinstance(e, ValueError) else type(e).__name__
             if self.metrics:
-                self.metrics.record_error(str(e))
-            logger.error("routes.json reload failed (keeping current): %s", e)
+                self.metrics.record_error(message)
+            logger.error("routes.json reload failed (keeping current): %s", message)
 
 
 # ── App ───────────────────────────────────────────────────────────────────────
 
 class DebugMiddleware:
-    """Логирует каждый HTTP запрос/ответ при MNEMOSTROMA_DEBUG."""
+    """Log request and response metadata when MNEMOSTROMA_DEBUG is set.
+
+    Bodies and header values are never written: they hold the consent secret, tokens and memory.
+    """
 
     DEBUG = os.environ.get("MNEMOSTROMA_DEBUG", "0")
 
@@ -1270,47 +1550,60 @@ class DebugMiddleware:
             await self.app(scope, receive, send)
             return
 
-        request = Request(scope, receive)
-        body = await request.body()
-
-        logger.debug("─" * 60)
-        safe_url = re.sub(r'(api_key=)[^&]+', r'\1***', str(request.url))
-        logger.debug(">>> %s %s", request.method, safe_url)
-        logger.debug(">>> Headers: %s", dict(request.headers))
-        if body:
-            logger.debug(">>> Body: %s", body.decode(errors="replace")[:2000])
-
-        response_body = bytearray()
-        is_streaming = False
-
-        async def send_wrapper(message):
-            nonlocal is_streaming
-            if message["type"] == "http.response.start":
-                logger.debug("<<< Status: %d", message.get("status", 0))
-            elif message["type"] == "http.response.body":
-                chunk = message.get("body", b"")
-                if message.get("more_body"):
-                    is_streaming = True
-                    # SSE: log chunk inline and always forward immediately
-                    if chunk:
-                        logger.debug("<<< SSE: %s", chunk.decode(errors="replace")[:500])
-                else:
-                    response_body.extend(chunk)
-                    if not is_streaming:
-                        logger.debug("<<< Body: %s", bytes(response_body).decode(errors="replace")[:2000])
-            await send(message)
-
-        # Must pass the real receive so SSE/streaming can detect http.disconnect
-        _consumed = False
+        request = Request(scope)
+        method, path = request.method, request.url.path[:200]
+        started = time.monotonic()
+        received = sent = 0
+        status, content_type = None, "-"
+        logger.debug(">>> %s %r type=%r headers=%s", method, path,
+                     request.headers.get("content-type", "-")[:100], sorted(set(request.headers.keys())))
 
         async def receive_wrapper():
-            nonlocal _consumed
-            if not _consumed:
-                _consumed = True
-                return {"type": "http.request", "body": body, "more_body": False}
-            return await receive()
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            return message
 
-        await self.app(scope, receive_wrapper, send_wrapper)
+        async def send_wrapper(message):
+            nonlocal sent, status, content_type
+            if message["type"] == "http.response.start":
+                status = message.get("status")
+                content_type = dict(message.get("headers", [])).get(b"content-type", b"-").decode("latin-1")
+                logger.debug("<<< %s %r status=%s type=%r", method, path, status, content_type)
+            elif message["type"] == "http.response.body":
+                sent += len(message.get("body", b""))
+            await send(message)
+
+        try:
+            await self.app(scope, receive_wrapper, send_wrapper)
+        finally:
+            logger.debug("<<< %s %r done status=%s request=%dB response=%dB %.0fms", method, path,
+                         status, received, sent, (time.monotonic() - started) * 1000)
+
+
+# Web clients whose pages may read MCP responses; everybody else gets no CORS headers.
+_CONNECTOR_ORIGIN_REGEX = (
+    r"^https://([a-z0-9-]+\.)*(claude\.ai|claude\.com|chatgpt\.com|openai\.com|perplexity\.ai|grok\.com|x\.ai)$"
+)
+
+
+class OAuthCORSMiddleware:
+    """Discovery, registration and token exchange are public by design; data routes are not."""
+
+    _PUBLIC = ("/register", "/token")
+
+    def __init__(self, app):
+        extra = [o.strip() for o in os.getenv("MNEMO_CORS_ORIGINS", "").split(",") if o.strip()]
+        common = {"allow_methods": ["*"], "allow_headers": ["*"]}
+        self.public = CORSMiddleware(app, allow_origins=["*"], **common)
+        self.data = CORSMiddleware(
+            app, allow_origins=extra,
+            allow_origin_regex=f"{LOCAL_CORS_ORIGIN_REGEX}|{_CONNECTOR_ORIGIN_REGEX}", **common)
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        is_public = path in self._PUBLIC or "/.well-known/" in path
+        await (self.public if is_public else self.data)(scope, receive, send)
 
 
 class ServeoHeaderASGIMiddleware:
@@ -1339,7 +1632,12 @@ def make_app(
     routes_path = Path(routes_config_path) if routes_config_path else (_MNEMO_DIR / "routes.json")
     registry = RouteRegistry()
 
-    full_config = load_route_config(routes_path)
+    try:
+        full_config = load_route_config(routes_path)
+    except (OSError, ValueError) as e:
+        # The built-in routes all require a login; the watcher picks up the repaired file.
+        logger.error("%s is broken, using the built-in routes: %s", routes_path, e)
+        full_config = FullRouteConfig(routes=dict(DEFAULT_ROUTES), watcher=WatcherConfig())
     watcher_config = full_config.watcher
     if watch_interval != 2.0:
         watcher_config.interval = watch_interval
@@ -1373,6 +1671,7 @@ def make_app(
         app.state.metrics = metrics
         app.state.watcher = watcher
         app.state.route_config = full_config
+        watcher.on_reload = lambda config: setattr(app.state, "route_config", config)
         reloaded = dict(_SERVICE_ENTRIES)
         reloaded.update(_config_to_entries(full_config.routes))
         registry.update(reloaded)
@@ -1386,18 +1685,26 @@ def make_app(
         lifespan=_lifespan,
         routes=[Route("/{path:path}", endpoint=router)],
         middleware=[
+            Middleware(BodyLimitMiddleware, max_bytes=8 * MIB),
             Middleware(DebugMiddleware),
             Middleware(OAuthTokenMiddleware),
-            Middleware(CORSMiddleware,
-                       allow_origins=["*"],
-                       allow_methods=["*"],
-                       allow_headers=["*"]),
+            Middleware(OAuthCORSMiddleware),
             Middleware(ServeoHeaderASGIMiddleware),
         ],
     )
 
 
 app: Starlette = make_app()
+
+
+def _configure_logging(debug: str) -> str:
+    """DEBUG for our own loggers only: the MCP SDK and sse_starlette print bodies at that level."""
+    logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # it logs full upstream URLs
+    if debug == "0":
+        return "info"
+    logging.getLogger("mnemostroma").setLevel(logging.DEBUG)
+    return "debug"
 
 
 if __name__ == "__main__":
@@ -1407,6 +1714,7 @@ if __name__ == "__main__":
                         help="Public URL for OAuth endpoints (e.g., https://alice.serveo.net)")
     args: argparse.Namespace = parser.parse_args()
     PUBLIC_URL = args.public_url
+    load_state(_MNEMO_DIR / "oauth_state.json")
 
     OAUTH_METADATA.update({
         "issuer": PUBLIC_URL,
@@ -1414,7 +1722,7 @@ if __name__ == "__main__":
         "token_endpoint": f"{PUBLIC_URL}/token",
         "registration_endpoint": f"{PUBLIC_URL}/register",
         "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
     })
@@ -1425,8 +1733,6 @@ if __name__ == "__main__":
         "bearer_methods_supported": ["header"],
     })
 
-    debug = os.environ.get("MNEMOSTROMA_DEBUG", "0")
-    log_level = "debug" if debug != "0" else "info"
-    logging.basicConfig(level=getattr(logging, log_level.upper()))
+    log_level = _configure_logging(os.environ.get("MNEMOSTROMA_DEBUG", "0"))
     quiet_uvicorn_shutdown()
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level=log_level)

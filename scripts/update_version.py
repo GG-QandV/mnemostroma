@@ -56,7 +56,7 @@ REPLACEMENTS = [
     (
         "README.md",
         r'\*offline · ~100MB working / 1050MB peak · ~20ms · \d+ tests · v[\d\.]+(?:\s+Beta)?\*',
-        f'*offline · ~100MB working / 1050MB peak · ~20ms · 1899 tests · v{VERSION}*',
+        f'*offline · ~100MB working / 1050MB peak · ~20ms · 3019 tests · v{VERSION}*',
         1,
     ),
     (

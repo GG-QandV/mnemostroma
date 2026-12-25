@@ -10,7 +10,7 @@ from mnemostroma.gateway.contracts import ChatRequest, MemoryPlan
 from mnemostroma.gateway.errors import GatewayExecutionError, MemoryUnavailable
 from mnemostroma.gateway.fake_transport import FakeProviderTransport
 from mnemostroma.gateway.materialize import materialize_provider_request
-from mnemostroma.gateway.memory_injector import MemoryInjector
+from mnemostroma.gateway.memory_injector import TextMemoryInjector
 from mnemostroma.gateway.metrics import GatewayMetrics
 from mnemostroma.gateway.normalize import normalize_completion
 from mnemostroma.gateway.observer import (
@@ -28,7 +28,7 @@ class GatewayExecutor:
     def __init__(
         self,
         transport: ProviderTransport | None = None,
-        memory_injector: MemoryInjector | None = None,
+        memory_injector: TextMemoryInjector | None = None,
         completion_observer: Any = None,
         observation_registry: ObservationTaskRegistry | None = None,
         admission: DispatchAdmission | None = None,

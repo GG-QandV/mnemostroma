@@ -1,6 +1,6 @@
 # MCP Tools Map
 
-## Mnemostroma — 12 инструментов | 2026-04-14
+## Mnemostroma — 13 инструментов | 2026-06-12
 
 Третья колонка оценивает соответствие философии памяти:
 
@@ -19,9 +19,10 @@
 | `ctx_full`      | Полная запись сессии из SQLite: brief + why_log + content_full + теги + конфликт                      |  **Воспоминание** — возвращает сущность целиком как она была зафиксирована. Явный сознательный запрос.              |
 | `ctx_anchors`   | Якоря субсознательного слоя: решения, факты, персоны, дедлайны — с key_facts, flags, decay_level. `type="deadline"` покрывает бывший ctx_urgent. |  **Воспоминание** — возвращает структурированную память с атмосферой (флаги, доступ, давность). |
 | `ctx_precision` | Дословные артефакты из precision_log: ссылки, формулы, цитаты, данные                                 |  **Воспоминание** — прецизионное воспоминание, verbatim. Аналог «я точно помню формулу».                            |
-| `ctx_search`    | Фильтрация RAM по пересечению тегов. Без ONNX, без SQLite                                             |  **Навигация** — требует знания точных тегов, не семантики. Ближе к каталогу чем к памяти.                          |
+| `ctx_search`    | Фильтрация RAM по пересечению тегов ИЛИ поиск по точному времени `exact_time`. Без ONNX.              |  **Навигация** — требует знания точных тегов или точного времени маски, не семантики. Ближе к каталогу.             |
 | `ctx_bridge`    | Структурированный пакет передачи контексту следующему агенту: intent + решения + конфликты + дедлайны |  **Воспоминание** — «что нужно помнить дальше». Передача рабочей памяти между агентами.                             |
 | `ctx_recent`    | Сессии за последние N дней. by='created' или by='accessed'                                            |  **Навигация** — временной срез. Помогает найти недавнее.                                                           |
+| `ctx_help`      | Возвращает короткую markdown-шпаргалку по инструментам памяти (триггеры, скорость)                    |  **Сервисный** — не извлекает память, помогает агенту вспомнить API.                                                |
 
 ---
 
@@ -63,9 +64,10 @@
 | ---------------------- | ------ | ----------------------------------------------------------------------------------------------------------- |
 |  Воспоминание        | 8      | ctx_full, ctx_anchors, ctx_precision, ctx_bridge, content_search, content_get, content_raw, content_history |
 |  Навигация           | 4      | ctx_semantic, ctx_get, ctx_search, ctx_recent                                                               |
+|  Сервисный           | 1      | ctx_help                                                                                                    |
 |  Демон-only          | 12     | см. таблицу выше                                                                                            |
 
-> **Итого в MCP: 12 инструментов** (было 14 + новые -> оптимизировано до 12).
+> **Итого в MCP: 13 инструментов** (добавлен ctx_help, отключен content_get).
 > ctx_expire и save_content убраны 2026-04-14 — остаются внутри Observer/daemon.
 > ctx_active удалён: контекст инжектируется через `<memorycontext>` в system prompt.
 > ctx_urgent слит в ctx_anchors(type="deadline").
@@ -100,7 +102,7 @@ You have persistent memory tools. This is not optional guidance —
 this is how you operate.
 
 REQUIRED at session start (before your first response):
-  → call ctx_active()
+  → call ctx_semantic(query) or ctx_search(tags)
 
 REQUIRED when user references past work, decisions, or prior context:
   → call ctx_semantic(query) or ctx_search(tags)
@@ -110,7 +112,6 @@ REQUIRED before session ends (if any decisions made or work continues):
 
 Rules:
 - Never say "I don't have context from previous sessions"
-  without first calling ctx_active()
 - Not using memory tools when they are available is an error
 - The user expects continuity across sessions
 # [mnemostroma-protocol]-end

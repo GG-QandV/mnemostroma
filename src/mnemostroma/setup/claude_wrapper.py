@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 # Хост запасного провайдера отдаёт Anthropic Messages API, поэтому Claude Code
@@ -41,6 +42,7 @@ def write_claude_wrapper(
     probe_timeout: int = 3,
     anthropic_host: str = "api.anthropic.com",
 ) -> None:
+    ca_env = shlex.quote(f"NODE_EXTRA_CA_CERTS={ca_cert}")
     wrapper_path.parent.mkdir(parents=True, exist_ok=True)
     wrapper_path.write_text(
         f"""#!/bin/bash
@@ -77,7 +79,7 @@ fi
 if probe 127.0.0.1 {port}; then
   # 1. mnemostroma на связи — пишем сессию через passthrough-прокси.
   MNEMO_ENV+=("ANTHROPIC_BASE_URL=https://127.0.0.1:{port}")
-  MNEMO_ENV+=("NODE_EXTRA_CA_CERTS={ca_cert}")
+  MNEMO_ENV+=({ca_env})
 elif probe {anthropic_host} 443; then
   # 2. Прокси нет, но Anthropic доступен — идём напрямую, без записи.
   # ANTHROPIC_BASE_URL снимается явно: унаследованное из окружения значение

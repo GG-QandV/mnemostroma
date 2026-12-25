@@ -5,10 +5,12 @@ and falls back to a direct connection (no recording) otherwise.
 """
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 
 def write_opencode_wrapper(wrapper_path: Path, ca_cert: Path, port: int) -> None:
+    ca_env = shlex.quote(f"NODE_EXTRA_CA_CERTS={ca_cert}")
     wrapper_path.parent.mkdir(parents=True, exist_ok=True)
     wrapper_path.write_text(
         f"""#!/bin/bash
@@ -20,7 +22,7 @@ if [ -z "$OPENCODE_BIN" ]; then
 fi
 MNEMO_ENV=()
 if echo > /dev/tcp/127.0.0.1/{port} 2>/dev/null; then
-  MNEMO_ENV=(HTTPS_PROXY=http://127.0.0.1:{port} NODE_EXTRA_CA_CERTS={ca_cert})
+  MNEMO_ENV=(HTTPS_PROXY=http://127.0.0.1:{port} {ca_env})
 fi
 # env-scoped to this exec only: if this script is ever `source`d instead of
 # executed, `export`/`unset` would leak the MITM proxy and CA into the

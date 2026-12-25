@@ -118,6 +118,7 @@ a = Analysis(
         "pywintypes",
         "win32com",
         "win32com.shell",
+        "win32timezone",
     ],
     hookspath=[],
     hooksconfig={},

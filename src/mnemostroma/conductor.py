@@ -1,4 +1,3 @@
-from mnemostroma.storage.log_writer import LogWriter
 # SPDX-License-Identifier: FSL-1.1-MIT
 import asyncio
 import logging
@@ -10,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from mnemostroma.storage.log_writer import LogWriter
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -42,8 +42,12 @@ from .memory.daemon_metrics import PulseWriter, StatusWriter
 from .memory.dissolver import Dissolver
 from .memory.hnsw import init_content_index, init_session_index
 from .storage.content_manager import ContentManager
+from .storage.log_writer import LogWriter
 from .storage.persistence import PersistenceLayer
+from .core.redact import mask_secrets
+from .core.tasks import spawn
 from .storage.sqlite import DatabaseManager, check_anchor_schema, init_db
+from .tool_args import validate_tool_args
 
 logger = logging.getLogger("mnemostroma.conductor")
 
@@ -60,11 +64,15 @@ class Conductor:
         self._gateway_server: Any | None = None
         self._sse_task: asyncio.Task | None = None
         self._http_task: asyncio.Task | None = None
+        self._http_read_task: asyncio.Task | None = None
+        self._loops: list[asyncio.Task] = []  # endless background loops, cancelled in stop()
         self._pulse_writer: PulseWriter | None = None
         self.db_manager: DatabaseManager | None = None
         self._status_writer: StatusWriter | None = None
         self._backup_worker: Any | None = None
         self._stopping: bool = False
+        self._stopped: bool = False
+        self._observer_tasks: set[asyncio.Task] = set()
 
     async def start(
         self, 
@@ -274,9 +282,11 @@ class Conductor:
         
         # Heartbeat + loop monitor + outbox worker
         self._stopping = False
-        asyncio.create_task(self._loop_monitor(),  name="loop_monitor")
-        asyncio.create_task(self._outbox_worker(), name="outbox_worker")
-        asyncio.create_task(self._cleanup_loop(),  name="outbox_cleanup")
+        self._loops += [
+            spawn(self._loop_monitor(), "loop_monitor"),
+            spawn(self._outbox_worker(), "outbox_worker"),
+            spawn(self._cleanup_loop(), "outbox_cleanup"),
+        ]
 
         # UI Auto-start
         if config.ui.tray_enabled:
@@ -314,9 +324,8 @@ class Conductor:
 
         embeddings = await ctx.persistence.get_all_embeddings(expected_dim)
 
-        if not embeddings:
+        if not embeddings:  # content and anchors below are still loaded
             logger.info("Hydration: No embeddings found in DB.")
-            return
 
         vectors = []
         labels = []
@@ -332,8 +341,6 @@ class Conductor:
         chunk_rows = []
         if hasattr(ctx.persistence, "get_all_chunk_vectors"):
             chunk_rows = await ctx.persistence.get_all_chunk_vectors(expected_dim)
-        elif getattr(ctx, "db", None) is not None:
-            chunk_rows = await ctx.db.get_all_chunk_vectors(expected_dim)
 
         chunks_loaded = 0
         for sid, _chunk_index, vec in chunk_rows:
@@ -347,7 +354,8 @@ class Conductor:
             ctx.ram_index[sid].chunk_vectors.append(vec)
             chunks_loaded += 1
 
-        ctx.session_index.add_items(vectors, labels)
+        if vectors:
+            ctx.session_index.add_items(vectors, labels)
         # max + 1, not len(): chunk labels make the sequence longer than the number of
         # sessions, and a count here would hand out labels that are already in use.
         ctx._next_session_label = max(labels) + 1 if labels else 0
@@ -424,32 +432,50 @@ class Conductor:
             logger.warning(f"Reranker warmup failed: {e}")
 
     async def stop(self):
-        """Shutdown the system and save state."""
+        """Shutdown the system and save state. Safe to call more than once."""
+        if self._stopped:
+            return
+        self._stopped = True
         self._stopping = True
 
         # Stop Gateway server before other transports
         if self._gateway_server:
             await self._gateway_server.stop()
 
-        # Stop embedded HTTP server — close client connections cleanly
-        if self._http_task and not self._http_task.done():
-            self._http_task.cancel()
-            try:
-                await asyncio.wait_for(asyncio.shield(self._http_task), timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
+        # Stop embedded HTTP servers — close client connections cleanly
+        for server_task in (self._http_task, self._sse_task, self._http_read_task):
+            if server_task and not server_task.done():
+                server_task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(server_task), timeout=5.0)
+                except (asyncio.CancelledError, asyncio.TimeoutError):
+                    pass
+        # F-1: conductor.shutdown telemetry — fired before teardown sequence
+        import time as _t_stop
+        try:
+            import os as _ps_os
 
-        # Stop embedded SSE server
-        if self._sse_task and not self._sse_task.done():
-            self._sse_task.cancel()
-            try:
-                await asyncio.wait_for(asyncio.shield(self._sse_task), timeout=5.0)
-            except (asyncio.CancelledError, asyncio.TimeoutError):
-                pass
+            import psutil as _ps
+            _ram_mb_stop = round(
+                _ps.Process(_ps_os.getpid()).memory_info().rss / 1024 / 1024, 2
+            )
+        except Exception:
+            _ram_mb_stop = -1.0
+        if self.ctx and self.ctx.log_writer:
+            await asyncio.sleep(0.1)
         await asyncio.sleep(1)  # last pass for outbox_worker
+        for loop_task in self._loops:
+            loop_task.cancel()
+        await asyncio.gather(*self._loops, return_exceptions=True)
 
         if self.ctx:
             logger.info("Stopping Mnemostroma...")
+
+            # Observations already acknowledged must reach the queues before they are flushed.
+            if self._observer_tasks:
+                _, pending = await asyncio.wait(set(self._observer_tasks), timeout=10.0)
+                if pending:
+                    logger.warning("Shutdown: %d observer task(s) still running", len(pending))
             
             # B4: Synchronous flush of all ctx.step_logs without build_process_vec
             if getattr(self.ctx, "step_logs", None) and self.ctx.persistence:
@@ -467,14 +493,15 @@ class Conductor:
                 await self._status_writer.stop()
             if self._backup_worker:
                 await self._backup_worker.stop()
-            if self.ctx.persistence:
-                await self.ctx.persistence.stop()
+            # Everything that writes goes first; the queue is flushed after the last writer.
             if self.ctx.dissolver:
                 await self.ctx.dissolver.stop()
             if self.ctx.consolidation:
                 await self.ctx.consolidation.stop()
             if self._dreamer_task:
                 await self._dreamer_task.stop()
+            if self.ctx.persistence:
+                await self.ctx.persistence.stop()
             if self.ctx.log_writer:
                 await self.ctx.log_writer.stop()
             if self.ctx.db:
@@ -511,6 +538,8 @@ class Conductor:
             )
         )
         task.add_done_callback(self._handle_task_exception)
+        self._observer_tasks.add(task)
+        task.add_done_callback(self._observer_tasks.discard)
         return task
 
     async def observe_user(self, text: str) -> None:
@@ -552,8 +581,8 @@ class Conductor:
             while not self._stopping:
                 try:
                     _atomic_write_text(_HEARTBEAT_FILE, str(int(_time.time())))
-                except Exception:
-                    pass
+                except Exception as e:  # a stale heartbeat makes the watchdog suspicious
+                    logger.warning("Heartbeat not written: %r", e)
                 _time.sleep(_HEARTBEAT_INTERVAL)
         t = threading.Thread(target=_beat, daemon=True, name="mnemostroma-hb")
         t.start()
@@ -606,6 +635,7 @@ class Conductor:
         ctx = self.ctx
         if ctx is None:
             raise RuntimeError("Conductor not started")
+        validate_tool_args(name, args)
 
         # READ
         if name == "ctx_help":
@@ -706,7 +736,7 @@ class Conductor:
                     RawObservation(
                         session_id=args["session_id"],
                         role=args.get("role", ""),
-                        text=args["text"],
+                        text=mask_secrets(args["text"]),
                     )
                 )
             return {"ok": True, "mode": "raw"}
@@ -764,8 +794,6 @@ class Conductor:
 
         raise ValueError(f"Unknown tool: {name!r}")
 
-        asyncio.create_task(_delayed_start())
-
     def _validate_resource_config(self, config: Config):
         """Validate resource parameters against hardware/budget constraints.
         
@@ -811,4 +839,4 @@ class Conductor:
             except Exception as e:
                 logger.warning(f"Failed to trigger tray service: {e}")
 
-        asyncio.create_task(_delayed_start())
+        self._loops.append(spawn(_delayed_start(), "tray_start"))

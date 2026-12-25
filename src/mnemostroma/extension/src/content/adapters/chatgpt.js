@@ -74,9 +74,10 @@ export function extractUserMessage(selector = '[data-message-author-role="user"]
   }
 }
 
-export function extractLlmResponse(selector) {
+export function extractLlmResponse(target) {
+  if (typeof target !== 'string') return (target?.innerText ?? target?.textContent ?? '').trim();
   try {
-    const all = document.querySelectorAll(selector);
+    const all = document.querySelectorAll(target);
     if (all.length === 0) return '';
     return all[all.length - 1].textContent.trim();
   } catch {

@@ -1,20 +1,22 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 """mnemostroma tray — AppIndicator system tray (Linux native).
 
-Memory layer indicator for Mnemostroma with animated color transitions.
+Memory layer indicator for Mnemostroma.
 
-Colour legend with smooth transitions:
+Colour legend:
   Blue   #4A90D9  — idle / waiting (no activity >30s)
   Teal   #00ACC1  — connected / recent (activity 5–30s ago)
   Green  #66BB6A  — processing (activity in last 5s)
   Yellow #FFC107  — warning (WARNING-level log in last 60s)
   Red    #E53935  — error / daemon not responding
 """
-import sqlite3
+import shlex
 import subprocess
 import threading
 import time
 from pathlib import Path
+
+from mnemostroma.tools.tray_status import detect_status as _detect_status
 
 try:
     import gi
@@ -50,31 +52,14 @@ _LABELS = {
 }
 
 _SIZE = 64
-_ANIM_DURATION = 3.0  # seconds for color transition
-_ANIM_STEPS = 60  # frames for smooth animation
+_POLL_SEC = 1.0
+_ICON_DIR = Path.home() / ".local/share/mnemostroma/icons"
 
 
 def _hex_to_rgb(hex_color: str) -> tuple:
     """Convert hex color to RGB tuple (0-1 range)."""
     hex_color = hex_color.lstrip('#')
     return tuple(int(hex_color[i:i+2], 16) / 255.0 for i in (0, 2, 4))
-
-
-def _rgb_to_hex(r: float, g: float, b: float) -> str:
-    """Convert RGB (0-1) to hex color."""
-    return f"#{int(r*255):02x}{int(g*255):02x}{int(b*255):02x}"
-
-
-def _interpolate_color(color1: str, color2: str, t: float) -> str:
-    """Interpolate between two colors. t=0 -> color1, t=1 -> color2."""
-    r1, g1, b1 = _hex_to_rgb(color1)
-    r2, g2, b2 = _hex_to_rgb(color2)
-
-    r = r1 + (r2 - r1) * t
-    g = g1 + (g2 - g1) * t
-    b = b1 + (b2 - b1) * t
-
-    return _rgb_to_hex(r, g, b)
 
 
 def _make_memory_icon(color: str) -> str:
@@ -103,73 +88,28 @@ def _make_memory_icon(color: str) -> str:
     return svg
 
 
-def _detect_status(db_path: Path) -> str:
-    """Query logs.db and return current status string."""
-    if not db_path.exists():
-        return _ST_ERROR
-
-    try:
-        conn = sqlite3.connect(str(db_path), timeout=2)
-        now_ms = int(time.time() * 1000)
-
-        row = conn.execute(
-            "SELECT ts, level FROM onnx_logs ORDER BY ts DESC LIMIT 1"
-        ).fetchone()
-
-        if row is None:
-            conn.close()
-            return _ST_IDLE
-
-        last_ts, last_level = row
-        secs_ago = (now_ms - last_ts) / 1000
-
-        errors = conn.execute(
-            "SELECT COUNT(*) FROM onnx_logs WHERE level='ERROR' AND ts > ?",
-            (now_ms - 60_000,)
-        ).fetchone()[0]
-
-        warnings = conn.execute(
-            "SELECT COUNT(*) FROM onnx_logs WHERE level='WARNING' AND ts > ?",
-            (now_ms - 60_000,)
-        ).fetchone()[0]
-
-        conn.close()
-
-        if errors:
-            return _ST_ERROR
-        if warnings:
-            return _ST_WARNING
-        if secs_ago < 5:
-            return _ST_PROCESSING
-        if secs_ago < 30:
-            return _ST_CONNECTED
-        return _ST_IDLE
-
-    except Exception:
-        return _ST_ERROR
-
-
 class DaemonTrayApp:
-    """AppIndicator system tray for Mnemostroma (Linux) with animated colors."""
+    """AppIndicator system tray for Mnemostroma (Linux)."""
 
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self.indicator = None
+        self.item_status = None
         self.current_status = _ST_IDLE
-        self.target_status = _ST_IDLE
         self.running = True
-        self.animation_start = time.time()
-        self.animation_active = False
         self._init_indicator()
 
     def _open_watch(self, widget=None):
         """Open 'mnemostroma watch' in terminal."""
         try:
+            from mnemostroma.integration.tunnel.resolve import resolve_mnemostroma_executable
+
+            watch_cmd = shlex.join([*resolve_mnemostroma_executable(), "watch"]) + "; bash"
             terminals = [
-                ["x-terminal-emulator", "-e", "bash", "-c", "mnemostroma watch; bash"],
-                ["gnome-terminal", "--", "bash", "-c", "mnemostroma watch; bash"],
-                ["konsole", "-e", "bash", "-c", "mnemostroma watch; bash"],
-                ["xterm", "-e", "bash", "-c", "mnemostroma watch; bash"],
+                ["x-terminal-emulator", "-e", "bash", "-c", watch_cmd],
+                ["gnome-terminal", "--", "bash", "-c", watch_cmd],
+                ["konsole", "-e", "bash", "-c", watch_cmd],
+                ["xterm", "-e", "bash", "-c", watch_cmd],
             ]
             for term_cmd in terminals:
                 try:
@@ -198,52 +138,31 @@ class DaemonTrayApp:
         except Exception as e:
             print(f"Error starting restart thread: {e}")
 
-    def _show_status(self, widget=None):
-        """Show status."""
-        status = self.current_status
-        print(f"Status: {_LABELS[status]}")
-
-    def _animate_to_status(self, target_status: str):
-        """Start smooth color animation to target status."""
-        if target_status == self.current_status and not self.animation_active:
-            return
-
-        self.target_status = target_status
-        self.animation_start = time.time()
-        self.animation_active = True
-
-    def _update_animation(self):
-        """Update animation frame."""
-        if not self.animation_active or not self.indicator:
-            return
-
-        elapsed = time.time() - self.animation_start
-        progress = min(elapsed / _ANIM_DURATION, 1.0)
-
-        # Interpolate color between current and target
-        current_color = _COLOURS[self.current_status]
-        target_color = _COLOURS[self.target_status]
-        animated_color = _interpolate_color(current_color, target_color, progress)
-
-        # Update icon with animated color
-        svg = _make_memory_icon(animated_color)
-        # AppIndicator doesn't support direct SVG updates, use label instead
-        label = _LABELS[self.target_status]
-        GLib.idle_add(lambda: self.indicator.set_label(label, ""))
-
-        if progress >= 1.0:
-            self.current_status = self.target_status
-            self.animation_active = False
+    def _apply_status(self, status: str):
+        """Put the status on the icon, the panel label and the menu."""
+        icon = f"mnemostroma-memory-{status}"
+        try:
+            _ICON_DIR.mkdir(parents=True, exist_ok=True)
+            (_ICON_DIR / f"{icon}.svg").write_text(
+                _make_memory_icon(_COLOURS[status]), encoding="utf-8"
+            )
+            self.indicator.set_icon_full(icon, _LABELS[status])
+        except OSError as e:
+            print(f"Failed to write tray icon: {e}")
+        self.indicator.set_label(_LABELS[status], "")
+        self.item_status.set_label(_LABELS[status])
+        self.current_status = status
 
     def _update_status(self):
-        """Poll DB and update indicator with animation."""
+        """Poll the daemon status and update the indicator."""
+        shown = self.current_status
         while self.running:
             status = _detect_status(self.db_path)
-            if status != self.target_status:
-                self._animate_to_status(status)
-
-            self._update_animation()
-            time.sleep(0.05)  # 50ms update rate for smooth animation
+            if status != shown:
+                shown = status
+                # GTK may only be touched from the main loop
+                GLib.idle_add(self._apply_status, status)
+            time.sleep(_POLL_SEC)
 
     def _clean_zombies(self, widget=None):
         """Hard reset memory and zombies via integrated cleanup module."""
@@ -259,21 +178,21 @@ class DaemonTrayApp:
 
     def _init_indicator(self):
         """Initialize AppIndicator."""
-        # Use custom icon from ~/.local/share/mnemostroma/icons/
-        icon_path = str(Path.home() / ".local/share/mnemostroma/icons/mnemostroma-memory")
         self.indicator = appindicator.Indicator.new(
             "mnemostroma-memory",
-            icon_path,
+            "mnemostroma-memory-idle",
             appindicator.IndicatorCategory.APPLICATION_STATUS
         )
+        self.indicator.set_icon_theme_path(str(_ICON_DIR))
         self.indicator.set_status(appindicator.IndicatorStatus.ACTIVE)
 
         # Create menu
         menu = Gtk.Menu()
 
-        item_status = Gtk.MenuItem(label="Status")
-        item_status.connect("activate", self._show_status)
-        menu.append(item_status)
+        # The label itself shows the status
+        self.item_status = Gtk.MenuItem(label="Status")
+        self.item_status.set_sensitive(False)
+        menu.append(self.item_status)
 
         item_watch = Gtk.MenuItem(label="Open Watch")
         item_watch.connect("activate", self._open_watch)
@@ -297,10 +216,7 @@ class DaemonTrayApp:
         self.indicator.set_menu(menu)
 
         # Initial status
-        status = _detect_status(self.db_path)
-        self.current_status = status
-        self.target_status = status
-        self.indicator.set_label(_LABELS[status], "")
+        self._apply_status(_detect_status(self.db_path))
 
         # Start polling thread
         t = threading.Thread(target=self._update_status, daemon=True)

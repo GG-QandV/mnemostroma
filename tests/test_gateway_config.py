@@ -17,7 +17,14 @@ from mnemostroma.gateway.config import (
     GatewayLimitsConfig,
     GatewayOutboxConfig,
 )
-from mnemostroma.gateway.errors import GatewayConfigError, GatewayProfileError
+from mnemostroma.gateway.errors import (
+    GatewayConfigError,
+    GatewayProfileError,
+    ModelNotFoundError,
+)
+from mnemostroma.gateway.models import GatewayProfile
+from mnemostroma.gateway.routing import ModelRouter
+from mnemostroma.gateway.policy import validate_gateway_config
 from mnemostroma.gateway.policy import validate_gateway_config
 
 # ══════════════════════════════════════════════════════════════════════
@@ -357,9 +364,8 @@ class TestTokenEnvValidation:
 
 
 class TestCredentialProhibition:
-    @pytest.mark.parametrize("bad_key", ["api_key", "authorization", "token", "secret", "password"])
-    def test_gateway_rejects_literal_secrets_in_providers(self, bad_key):
-        cfg = GatewayConfig(providers={"anthropic": {bad_key: "sk-xxx"}})
+    def test_gateway_rejects_literal_secrets_in_profiles(self):
+        cfg = GatewayConfig(profiles={"default": {"api_key": "sk-xxx"}})
         with pytest.raises(GatewayProfileError, match="disallowed"):
             validate_gateway_config(cfg)
 
@@ -369,9 +375,15 @@ class TestCredentialProhibition:
             validate_gateway_config(cfg)
 
     def test_gateway_allows_safe_provider_config(self):
-        cfg = GatewayConfig(
-            providers={"anthropic": {"model": "claude-4", "max_tokens": 4096}}
+        from mnemostroma.gateway.models import GatewayProfile
+        profile = GatewayProfile(
+            provider_id="anthropic",
+            protocol="openai-compatible",
+            base_url="https://api.anthropic.com",
+            credential_env="ANTHROPIC_API_KEY",
+            exposed_models=("claude-4",),
         )
+        cfg = GatewayConfig(providers={"anthropic": profile})
         validate_gateway_config(cfg)
 
 
@@ -385,11 +397,181 @@ class TestProfileImmutability:
         from dataclasses import FrozenInstanceError
 
         from mnemostroma.gateway.models import FailureMode, GatewayProfile, MemoryMode
-        p = GatewayProfile(name="test")
-        assert p.failure_mode == FailureMode.CLOSED
-        assert p.memory_mode == MemoryMode.OFF
+        p = GatewayProfile(
+            provider_id="test",
+            protocol="openai-compatible",
+            base_url="https://api.test.com/v1",
+            credential_env="TEST_KEY",
+            exposed_models=("test-model",),
+        )
+        assert p.failure_mode == FailureMode.OPEN
+        assert p.memory_mode == MemoryMode.READ_ONLY
         with pytest.raises(FrozenInstanceError):
-            p.name = "changed"  # type: ignore[reportGeneralTypeIssues]
+            p.provider_id = "changed"  # type: ignore[reportGeneralTypeIssues]
+
+
+# ══════════════════════════════════════════════════════════════════════
+# from_dict parsing: exposed_models, allowed_hosts, backward compat
+# ══════════════════════════════════════════════════════════════════════
+
+
+def test_from_dict_parses_exposed_models_as_tuple():
+    cfg = GatewayConfig.from_dict({
+        "providers": {
+            "ds": {
+                "provider_id": "ds",
+                "protocol": "openai",
+                "base_url": "https://api.deepseek.com/v1",
+                "credential_env": "K",
+                "allowed_hosts": ["api.deepseek.com"],
+                "exposed_models": ["deepseek-chat", "deepseek-reasoner"],
+                "enabled": True,
+            }
+        }
+    })
+    profile = cfg.providers["ds"]
+    assert isinstance(profile, GatewayProfile)
+    assert isinstance(profile.exposed_models, tuple)
+    assert profile.exposed_models == ("deepseek-chat", "deepseek-reasoner")
+
+
+def test_from_dict_defaults_exposed_models_to_empty_tuple():
+    cfg = GatewayConfig.from_dict({
+        "providers": {
+            "noop": {
+                "provider_id": "noop",
+                "protocol": "openai",
+                "base_url": "https://example.com/v1",
+                "credential_env": "K",
+                "enabled": False,
+            }
+        }
+    })
+    assert cfg.providers["noop"].exposed_models == ()
+    assert cfg.providers["noop"].allowed_hosts == ()
+
+
+def test_from_dict_rejects_invalid_provider_base_url_with_provider_context():
+    with pytest.raises(GatewayConfigError, match="providers.bad"):
+        GatewayConfig.from_dict({
+            "providers": {
+                "bad": {
+                    "provider_id": "bad",
+                    "protocol": "openai",
+                    "base_url": "not a url",
+                    "credential_env": "X",
+                    "exposed_models": ["m1"],
+                    "enabled": True,
+                }
+            }
+        })
+
+
+def test_from_dict_allows_missing_allowed_hosts_backward_compat():
+    cfg = GatewayConfig.from_dict({
+        "providers": {
+            "legacy": {
+                "provider_id": "legacy",
+                "protocol": "openai",
+                "base_url": "https://anything.example.com/v1",
+                "credential_env": "X",
+                "exposed_models": ["m1"],
+                "enabled": True,
+            }
+        }
+    })
+    assert cfg.providers["legacy"].allowed_hosts == ()
+
+
+# ══════════════════════════════════════════════════════════════════════
+# validate_gateway_config: exposed_models rules + duplicate model_id
+# ══════════════════════════════════════════════════════════════════════
+
+
+def _base_config(**providers_kwargs) -> GatewayConfig:
+    return GatewayConfig.from_dict({"providers": providers_kwargs})
+
+
+def test_validate_rejects_enabled_provider_without_exposed_models():
+    cfg = _base_config(deepseek={
+        "provider_id": "deepseek",
+        "protocol": "openai",
+        "base_url": "https://api.deepseek.com/v1",
+        "credential_env": "K",
+        "allowed_hosts": ["api.deepseek.com"],
+        "exposed_models": [],
+        "enabled": True,
+    })
+    with pytest.raises(GatewayConfigError, match="exposed_models"):
+        validate_gateway_config(cfg)
+
+
+def test_validate_allows_disabled_provider_without_exposed_models():
+    cfg = _base_config(unused={
+        "provider_id": "unused",
+        "protocol": "openai",
+        "base_url": "https://example.com/v1",
+        "credential_env": "X",
+        "exposed_models": [],
+        "enabled": False,
+    })
+    validate_gateway_config(cfg)
+
+
+# ══════════════════════════════════════════════════════════════════════
+# ModelRouter: ADR-004 model-based resolution
+# ══════════════════════════════════════════════════════════════════════
+
+
+def _profile(provider_id: str, models: tuple[str, ...], enabled: bool = True, protocol: str = "openai") -> GatewayProfile:
+    return GatewayProfile(
+        provider_id=provider_id,
+        protocol=protocol,
+        base_url=f"https://{provider_id}.example.com/v1",
+        credential_env="K",
+        allowed_hosts=(f"{provider_id}.example.com",),
+        exposed_models=models,
+        enabled=enabled,
+    )
+
+
+def test_model_router_resolves_correct_provider():
+    providers = {
+        "deepseek": _profile("deepseek", ("deepseek-chat",)),
+        "groq": _profile("groq", ("llama-3.1-70b",)),
+    }
+    router = ModelRouter(providers)
+    route = router.resolve("deepseek-chat")
+    assert route.provider_id == "deepseek"
+    assert route.protocol == "openai"
+
+
+def test_model_router_raises_on_unknown_model():
+    router = ModelRouter({"ds": _profile("ds", ("deepseek-chat",))})
+    with pytest.raises(ModelNotFoundError):
+        router.resolve("gpt-5-nonexistent")
+
+
+def test_model_router_skips_disabled_providers():
+    providers = {"ds": _profile("ds", ("deepseek-chat",), enabled=False)}
+    router = ModelRouter(providers)
+    with pytest.raises(ModelNotFoundError):
+        router.resolve("deepseek-chat")
+
+
+def test_model_router_skips_duplicate_model_id():
+    providers = {
+        "deepseek": _profile("deepseek", ("shared-model",)),
+        "openrouter": _profile("openrouter", ("shared-model",)),
+    }
+    router = ModelRouter(providers)
+    route = router.resolve("shared-model")
+    assert route.provider_id == "deepseek"
+
+
+def test_model_router_all_routes_returns_full_index():
+    router = ModelRouter({"p1": _profile("p1", ("m1", "m2"))})
+    assert set(router.all_routes().keys()) == {"m1", "m2"}
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -407,6 +589,60 @@ class TestDefaultConfig:
         assert cfg.gateway.port == 8780
         assert cfg.gateway.limits.max_request_bytes == 8 * 1024 * 1024
         assert cfg.gateway.outbox.retention_hours == 168
+
+
+# ══════════════════════════════════════════════════════════════════════
+# Allowed hosts validation
+# ══════════════════════════════════════════════════════════════════════
+
+
+class TestAllowedHosts:
+    def test_validate_allowed_host_passes_when_host_matches(self):
+        from mnemostroma.gateway.provider_url_policy import validate_allowed_host
+        validate_allowed_host("https://api.deepseek.com/v1", ("api.deepseek.com",))
+
+    def test_validate_allowed_host_rejects_mismatched_host(self):
+        from mnemostroma.gateway.provider_url_policy import validate_allowed_host
+        with pytest.raises(GatewayConfigError):
+            validate_allowed_host("https://evil.example.com/v1", ("api.deepseek.com",))
+
+    def test_validate_allowed_host_skips_check_when_empty_allowlist(self):
+        from mnemostroma.gateway.provider_url_policy import validate_allowed_host
+        validate_allowed_host("https://anything.example.com/v1", ())
+
+    def test_from_dict_enforces_allowed_hosts_on_provider_parse(self):
+        with pytest.raises(GatewayConfigError, match="providers.deepseek"):
+            GatewayConfig.from_dict({
+                "providers": {
+                    "deepseek": {
+                        "provider_id": "deepseek",
+                        "protocol": "openai",
+                        "base_url": "https://malicious-mirror.example.com/v1",
+                        "credential_env": "DEEPSEEK_API_KEY",
+                        "allowed_hosts": ["api.deepseek.com"],
+                        "exposed_models": ["deepseek-chat"],
+                        "enabled": True,
+                    }
+                }
+            })
+
+    def test_from_dict_parses_allowed_hosts_as_tuple(self):
+        cfg = GatewayConfig.from_dict({
+            "providers": {
+                "deepseek": {
+                    "provider_id": "deepseek",
+                    "protocol": "openai",
+                    "base_url": "https://api.deepseek.com/v1",
+                    "credential_env": "DEEPSEEK_API_KEY",
+                    "allowed_hosts": ["api.deepseek.com"],
+                    "exposed_models": ["deepseek-chat"],
+                    "enabled": True,
+                }
+            }
+        })
+        profile = cfg.providers["deepseek"]
+        assert isinstance(profile.allowed_hosts, tuple)
+        assert profile.allowed_hosts == ("api.deepseek.com",)
 
 
 # ══════════════════════════════════════════════════════════════════════

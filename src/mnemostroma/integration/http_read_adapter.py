@@ -13,7 +13,6 @@ Read-only API except ctx/bridge (session handoff write). Agent never writes memo
 otherwise — Observer handles that.
 """
 import asyncio
-import hmac
 import json
 import logging
 import os
@@ -23,13 +22,18 @@ from mnemostroma.core.log_filters import quiet_uvicorn_shutdown
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from .body_limit import MIB, BodyLimitMiddleware
 from .common import (
+    LOCAL_CORS_ORIGIN_REGEX,
     TOKEN,
+    IPCToolError,
     PrivateNetworkAccessMiddleware,
+    request_has_token,
     safe_ipc_call,
 )
 
@@ -58,23 +62,7 @@ def _check_auth(request: Request) -> bool:
     Empty TOKEN (e.g. corrupted/emptied token file) must reject ALL requests,
     otherwise '' == '' would authenticate header-less requests (auth bypass).
     """
-    if not TOKEN:
-        return False
-    provided: str | None = None
-    bearer = request.headers.get("Authorization", "")
-    if bearer.startswith("Bearer "):
-        provided = bearer[7:]
-    if provided is None:
-        api_key = request.headers.get("api-key")
-        if api_key is not None:
-            provided = api_key
-    if provided is None:
-        query = request.query_params.get("token")
-        if query is not None:
-            provided = query
-    if provided is None:
-        return False
-    return hmac.compare_digest(provided, TOKEN)
+    return request_has_token(request, TOKEN, "token")
 
 # ── Route handlers ────────────────────────────────────────────────────
 
@@ -109,6 +97,11 @@ async def handle_tool(request: Request) -> JSONResponse:
         result = await safe_ipc_call(tool_name, body)
         payload = result if isinstance(result, (dict, list)) else {"result": result}
         return JSONResponse(payload)
+    except IPCToolError as exc:
+        if exc.code in ("missing_arg", "invalid_args"):
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        logger.error("handle_tool %r failed: %s", tool_name, exc)
+        return JSONResponse({"error": "internal error"}, status_code=500)
     except Exception as exc:
         logger.error("handle_tool %r failed: %s", tool_name, exc, exc_info=True)
         return JSONResponse({"error": "internal error"}, status_code=500)
@@ -117,7 +110,7 @@ async def handle_tool(request: Request) -> JSONResponse:
 async def handle_health(request: Request) -> JSONResponse:
     try:
         await safe_ipc_call("ctx_active", {})
-        return JSONResponse({"status": "ok", "adapter": "http_read", "daemon": "connected"})
+        return JSONResponse({"status": "ok", "daemon": "connected"})
     except Exception as exc:
         logger.error("health check failed: %s", exc, exc_info=True)
         return JSONResponse(
@@ -143,8 +136,12 @@ def make_http_read_app() -> Starlette:
             Route("/routes",             endpoint=handle_routes,  methods=["GET"]),
         ],
         middleware=[
+            # Local-only API: a foreign Host means DNS rebinding.
+            Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"]),
+            Middleware(BodyLimitMiddleware, max_bytes=MIB),
             Middleware(PrivateNetworkAccessMiddleware),
-            Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]),
+            Middleware(CORSMiddleware, allow_origin_regex=LOCAL_CORS_ORIGIN_REGEX,
+                       allow_methods=["*"], allow_headers=["*"]),
         ],
     )
 

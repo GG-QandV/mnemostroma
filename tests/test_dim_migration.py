@@ -17,8 +17,8 @@ class TestDimMigration(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.db.close()
 
-    async def test_dim_migration_wipes_on_mismatch(self):
-        """Wipes sessions if stored dimension (768) != expected (384)."""
+    async def test_dim_migration_keeps_memory_on_mismatch(self):
+        """Texts survive a dimension change (768 -> 384); stale vectors are not used."""
         # 1. Insert 768-dim embedding (old model)
         vec_768 = np.random.rand(768).astype(np.float16)
         await self.db.execute(
@@ -38,12 +38,12 @@ class TestDimMigration(unittest.IsolatedAsyncioTestCase):
         # 2. Run migration check with expected_dim=384
         await self.db_manager.check_embedding_dim(384)
 
-        # 3. Assert tables are wiped
-        row = await self.db.execute_fetchall("SELECT COUNT(*) FROM sessions")
-        self.assertEqual(row[0][0], 0, "Sessions table should be wiped")
-        
+        # 3. Nothing is deleted, the vector stays on disk but is not loaded
+        row = await self.db.execute_fetchall("SELECT brief, length(embedding) FROM sessions")
+        self.assertEqual(tuple(row[0]), ("Old Brief", 768 * 2))
         row = await self.db.execute_fetchall("SELECT COUNT(*) FROM content_blocks")
-        self.assertEqual(row[0][0], 0, "Content blocks should be wiped")
+        self.assertEqual(row[0][0], 1)
+        self.assertEqual(await self.db_manager.get_all_embeddings(384), [])
 
     async def test_dim_migration_preserves_on_match(self):
         """Does NOT wipe if dimensions match."""

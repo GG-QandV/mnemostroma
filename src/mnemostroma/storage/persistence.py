@@ -18,6 +18,8 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from ..core.redact import mask_secrets
+
 if TYPE_CHECKING:
     from .sqlite import DatabaseManager
 
@@ -213,6 +215,24 @@ class PersistenceLayer:
         """Cold-load a single session from SQLite (ctx.load() path)."""
         return await self._db.get_session_by_id(session_id)
 
+    async def search_session_words(self, match: str, limit: int) -> list[tuple[str, float, str]]:
+        """Sessions that contain the words, best first: (session_id, score, text)."""
+        return await self._db.search_session_words(match, limit)
+
+    async def get_session_texts(self, session_ids: list[str], max_chars: int) -> dict[str, str]:
+        """Start of the full text of several sessions, by session id."""
+        return await self._db.get_session_texts(session_ids, max_chars)
+
+    async def get_sessions_by_ids(self, session_ids: list[str]) -> list[Any]:
+        """Cold-load several sessions; ids that are not on disk are left out."""
+        return await self._db.get_sessions_by_ids(session_ids)
+
+    async def list_sessions_by_tags(
+        self, tags: list[str], limit: int = 50, importance: str | None = None
+    ) -> list[Any]:
+        """Sessions on disk that have every one of ``tags``, newest first."""
+        return await self._db.list_sessions_by_tags(tags, limit, importance)
+
     async def get_anchor(self, anchor_id: str) -> Any | None:
         """Load a single anchor by ID."""
         return await self._db.get_anchor(anchor_id)
@@ -276,8 +296,9 @@ class PersistenceLayer:
                 "ALTER TABLE observe_outbox ADD COLUMN project_id TEXT"
             )
             await self._db.db.commit()
-        except Exception:
-            pass
+        except Exception as e:
+            if "duplicate column" not in str(e):
+                logger.error(f"Outbox migration failed: {e}")
         await self._db.db.execute(
             "CREATE INDEX IF NOT EXISTS idx_outbox_status "
             "ON observe_outbox(status, created_at)"
@@ -285,6 +306,7 @@ class PersistenceLayer:
         await self._db.db.commit()
 
     async def outbox_put(self, session_id: str, text: str, project_id: str | None = None) -> int:
+        text = mask_secrets(text)
         cur = await self._db.db.execute(
             "INSERT INTO observe_outbox (session_id, text, project_id) VALUES (?,?,?)",
             (session_id, text, project_id),

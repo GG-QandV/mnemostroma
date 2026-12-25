@@ -2,8 +2,7 @@ import { makeParser, parseJsonSafe } from './base.js';
 
 export default makeParser('deepseek', '1.0.0', {
   allowlist: {
-    hostname: 'chat.deepseek.com',
-    pathPrefix: '/api/v0/chat/',
+    hostnames: ['chat.deepseek.com', 'deepseek.com'],
     methods: ['POST'],
   },
   matchRequest(meta) {

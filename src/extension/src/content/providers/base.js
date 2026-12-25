@@ -26,8 +26,7 @@ export function isAllowed(parser, meta) {
   if (!al) return parser?.matchRequest?.(meta) ?? false;
   const urlObj = (() => { try { return new URL(meta.url); } catch { return null; } })();
   if (!urlObj) return false;
-  if (al.hostname && urlObj.hostname !== al.hostname) return false;
-  if (al.pathPrefix && !urlObj.pathname.startsWith(al.pathPrefix)) return false;
+  if (al.hostnames && !al.hostnames.includes(urlObj.hostname)) return false;
   if (al.methods && !al.methods.includes(meta.method)) return false;
   return true;
 }

@@ -131,12 +131,12 @@ def test_tray_start_disabled_when_active(monkeypatch):
 
 
 def test_tray_restart_kills_then_starts(monkeypatch):
+    # Restart now goes through `tunnel restart`; the tray must not kill
+    # processes itself (the manager would respawn its adapter).
     mock_kill = MagicMock()
     monkeypatch.setattr("mnemostroma.tools.tray_pyqt.force_kill_tunnel", mock_kill)
     mock_orphan = MagicMock(return_value=[])
     monkeypatch.setattr("mnemostroma.tools.tray_pyqt.kill_orphan_tunnel_processes", mock_orphan)
-    mock_port = MagicMock(return_value=[])
-    monkeypatch.setattr("mnemostroma.tools.tray_pyqt._kill_port_occupants", mock_port)
 
     mock_popen = MagicMock()
     monkeypatch.setattr("subprocess.Popen", mock_popen)
@@ -144,17 +144,18 @@ def test_tray_restart_kills_then_starts(monkeypatch):
     app = MagicMock()
     app.tray_icon = MagicMock()
 
-    # Call restart
     DaemonTrayApp._on_tunnel_restart(app)
 
-    # Since restart runs in thread, wait brief moment
     import time
-    time.sleep(1.8)
+    deadline = time.monotonic() + 0.9
+    while not mock_popen.called and time.monotonic() < deadline:
+        time.sleep(0.01)
 
-    mock_kill.assert_called_once()
-    mock_orphan.assert_called_once()
-    mock_port.assert_called_once_with(8769)
+    mock_kill.assert_not_called()
+    mock_orphan.assert_not_called()
     mock_popen.assert_called_once()
+    cmd = mock_popen.call_args[0][0]
+    assert cmd[-2:] == ["tunnel", "restart"]
 
 
 def test_tray_tooltip_max_128_chars_win(monkeypatch):

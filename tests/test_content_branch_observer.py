@@ -41,7 +41,12 @@ async def test_persist_step_routes_to_content_manager():
     ctx.config.search.pipeline_width = 1
     ctx.config.precision_guard.ram_cap = 100
     ctx.config.precision_guard.enabled = True
+    ctx.config.experience.process_vec_enabled = True
+    ctx.config.experience.step_log_sessions_cap = 5
+    ctx.config.experience.evaluator_vecs_cap = 100
     ctx.session_index = None
+    ctx.step_counters = {}
+    ctx.step_logs = {}
     
     # 3. Create IOEvent and PipelineContext
     text = "def my_function():\n    class User:\n        pass"
@@ -58,11 +63,10 @@ async def test_persist_step_routes_to_content_manager():
     pctx.entities = [{"type": "technology", "value": "auth_middleware"}]
     
     # 4. Run PersistStep
-    # This should trigger classification and call ctx.content.save
+    # This should trigger classification and enqueue session
     await PersistStep().run(pctx)
     
     # 5. Assertions
-    # Note: This will fail until Sonnet implements the integration
     assert pctx.session_type == "content"
     assert pctx.sb.session_type == "content"
-    ctx.content.save.assert_called_once()
+    ctx.persistence.enqueue_session.assert_called_once()

@@ -4,6 +4,8 @@
  *  and nav-epoch stale chunk protection.
  */
 
+import { isAllowed } from './providers/base.js';
+
 const EVENT_TYPES = new Set([
   'request_start',
   'user_input',
@@ -37,8 +39,9 @@ export function buildRequestId({
 
 function createTimeoutMatrix(overrides = {}) {
   return {
-    first_delta_timeout_ms: 12000,
-    stream_idle_timeout_ms: 8000,
+    // Deltas arrive live: these must outlast a model that pauses to think
+    first_delta_timeout_ms: 60000,
+    stream_idle_timeout_ms: 60000,
     finalize_timeout_ms: 4000,
     ...overrides,
   };
@@ -47,6 +50,7 @@ function createTimeoutMatrix(overrides = {}) {
 export function createTransportCapture({
   onFinalized = () => {},
   onMetric = () => {},
+  onStream = () => {},
   provider = 'generic',
   tabId = 'tab0',
   timeoutOverrides = {},
@@ -117,7 +121,10 @@ export function createTransportCapture({
       onMetric('stale_chunk_drop');
       return { ok: false, reason: 'stale_chunk' };
     }
-    if (req.state === 'REQUEST_STARTED') req.state = 'STREAMING';
+    if (req.state === 'REQUEST_STARTED') {
+      req.state = 'STREAMING';
+      onStream(request_id);
+    }
     req.assistant += String(textDelta ?? '');
     _setTimer(req, 'streamIdle', t.stream_idle_timeout_ms, () => doneRequest(request_id));
     return { ok: true };
@@ -135,8 +142,8 @@ export function createTransportCapture({
       state: req.state,
       capture_source: 'transport',
     };
-    onFinalized(payload);
     requests.delete(request_id);
+    onFinalized(payload);
     return true;
   }
 
@@ -150,13 +157,17 @@ export function createTransportCapture({
   function failRequest(request_id, reason = 'unknown') {
     const req = requests.get(request_id);
     if (!req || !_ensureTerminal(req, 'FAILED')) return false;
-    onMetric('finalization_timeout_rate', reason);
+    if (reason.endsWith('timeout')) onMetric('finalization_timeout_rate', reason);
     requests.delete(request_id);
     return true;
   }
 
   function getState(request_id) {
     return requests.get(request_id)?.state ?? null;
+  }
+
+  function activeCount() {
+    return requests.size;
   }
 
   function stopAll() {
@@ -174,10 +185,88 @@ export function createTransportCapture({
     abortRequest,
     failRequest,
     getState,
+    activeCount,
     setNavEpoch,
     getNavEpoch,
     stopAll,
   };
+}
+
+// Same ceiling as MAX_OBSERVE_CHARS in observer/pipeline.py
+const MAX_CAPTURE_CHARS = 400_000;
+const MAX_BUFFER_CHARS = 1_000_000;
+
+/** Reads a response body chunk by chunk; onText returns false to stop early. */
+async function readChunks(response, onText) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  for (;;) {
+    const { done, value } = await reader.read();
+    const text = done ? decoder.decode() : decoder.decode(value, { stream: true });
+    if (onText(text, done) === false) {
+      // Not awaited: a tee branch resolves cancel only when the page's branch ends too
+      reader.cancel().catch(() => {});
+      return;
+    }
+    if (done) return;
+  }
+}
+
+async function consume({ response, parser, core, request_id, getNavEpoch, onMetric }) {
+  const contentType = response.headers.get('content-type') || '';
+  const isStream = contentType.includes('text/event-stream');
+  const deltas = [];
+  let size = 0;
+  let stale = false;
+
+  const push = (text) => {
+    const delta = String(text).slice(0, MAX_CAPTURE_CHARS - size);
+    if (!delta) return;
+    size += delta.length;
+    deltas.push(delta);
+    const added = core.addAssistantDelta(request_id, delta, getNavEpoch());
+    if (added?.reason === 'stale_chunk') stale = true;
+  };
+
+  const onLine = (line) => {
+    if (!line.startsWith('data:')) return true;
+    const parsed = parser.parseDelta(line.slice(5).trim());
+    if (parsed?.textDelta) push(parsed.textDelta);
+    if (parsed?.control?.type === 'MALFORMED_CHUNK') onMetric('parse_error');
+    return !parsed?.done && !stale && size < MAX_CAPTURE_CHARS;
+  };
+
+  let buffer = '';
+  await readChunks(response, (text, done) => {
+    buffer += text;
+    if (!isStream) return buffer.length <= MAX_BUFFER_CHARS;
+    const lines = buffer.split('\n');
+    buffer = done ? '' : lines.pop();
+    if (buffer.length > MAX_BUFFER_CHARS) buffer = '';
+    for (const line of lines) {
+      if (!onLine(line)) return false;
+    }
+    return true;
+  });
+
+  if (!isStream && buffer && buffer.length <= MAX_BUFFER_CHARS) {
+    const parsed = parser.parseDelta(buffer);
+    // Non-stream fallback: preserve raw text only if parser made no explicit
+    // control decision (MISSING_FIELD, SCHEMA_DRIFT, etc.).
+    // If control is set the parser rejected this payload — do not write raw JSON.
+    if (parsed?.textDelta) push(parsed.textDelta);
+    else if (!parsed?.control) push(buffer);
+  }
+
+  // A navigation during the stream leaves a partial answer: let the DOM path take it
+  if (stale) {
+    core.abortRequest(request_id);
+    return;
+  }
+
+  const finalized = parser.finalize({ deltas });
+  if (finalized?.assistantText && deltas.length === 0) push(finalized.assistantText);
+  core.doneRequest(request_id);
 }
 
 export function installFetchHook({
@@ -189,65 +278,63 @@ export function installFetchHook({
   if (!parser || !core || typeof window?.fetch !== 'function') return () => {};
   const origFetch = window.fetch.bind(window);
 
-  window.fetch = async function transportCaptureFetch(input, init) {
-    const url = typeof input === 'string' ? input : (input?.url ?? '');
-    const method = (init?.method ?? 'GET').toUpperCase();
+  // Capture failures are logged and counted; they never reach the page's fetch
+  const captureFailed = (request_id, err) => {
+    console.warn('[Mnemostroma] transport capture failed:', err?.name);
+    onMetric('parse_error');
+    if (request_id) core.failRequest(request_id, 'capture_error');
+  };
+
+  /** null when the request is not a chat request. */
+  function begin(input, init) {
+    const isRequest = typeof Request !== 'undefined' && input instanceof Request;
+    const raw = typeof input === 'string' ? input : (input?.url ?? String(input ?? ''));
+    const url = new URL(raw, window.location.href).href;
+    const method = String(init?.method ?? (isRequest ? input.method : 'GET')).toUpperCase();
     const meta = { url, method };
 
-    if (!parser.matchRequest(meta)) return origFetch(input, init);
+    if (!isAllowed(parser, meta) || !parser.matchRequest(meta)) return null;
 
-    const requestText = typeof init?.body === 'string' ? init.body : '';
-    const request_id = core.startRequest({
-      method,
-      canonicalPath: safePath(url),
-    });
-    const userInput = parser.extractUserInput(requestText);
-    if (userInput) core.addUserInput(request_id, userInput);
+    // The clone must be taken before the original fetch consumes the body
+    let body = Promise.resolve(typeof init?.body === 'string' ? init.body : '');
+    if (init?.body === undefined && isRequest && input.body && !input.bodyUsed) {
+      body = input.clone().text();
+    }
 
+    const request_id = core.startRequest({ method, canonicalPath: safePath(url) });
+    body
+      .then((text) => {
+        const userInput = parser.extractUserInput(text);
+        if (userInput) core.addUserInput(request_id, userInput);
+      })
+      .catch((err) => console.warn('[Mnemostroma] request body not read:', err?.name));
+    return request_id;
+  }
+
+  window.fetch = async function transportCaptureFetch(input, init) {
+    let request_id = null;
     try {
-      const response = await origFetch(input, init);
-      const raw = await response.clone().text();
-      const contentType = response.headers.get('content-type') || '';
-      const deltas = [];
-
-      if (contentType.includes('text/event-stream')) {
-        const lines = raw.split('\n');
-        for (const line of lines) {
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim();
-          const parsed = parser.parseDelta(data);
-          if (parsed?.textDelta) {
-            deltas.push(parsed.textDelta);
-            core.addAssistantDelta(request_id, parsed.textDelta, getNavEpoch());
-          }
-          if (parsed?.done) break;
-          if (parsed?.control?.type === 'malformed') onMetric('parse_error');
-        }
-      } else {
-        const parsed = parser.parseDelta(raw);
-        if (parsed?.textDelta) {
-          deltas.push(parsed.textDelta);
-          core.addAssistantDelta(request_id, parsed.textDelta, getNavEpoch());
-        } else if (raw && !parsed?.control) {
-          // Non-stream fallback: preserve raw text only if parser made no explicit
-          // control decision (MISSING_FIELD, SCHEMA_DRIFT, etc.).
-          // If control is set the parser rejected this payload — do not write raw JSON.
-          core.addAssistantDelta(request_id, raw, getNavEpoch());
-          deltas.push(raw);
-        }
-      }
-
-      const finalized = parser.finalize({ deltas });
-      if (finalized?.assistantText && deltas.length === 0) {
-        core.addAssistantDelta(request_id, finalized.assistantText, getNavEpoch());
-      }
-      core.doneRequest(request_id);
-      return response;
+      request_id = begin(input, init);
     } catch (err) {
-      onMetric('parse_error');
-      core.failRequest(request_id, String(err?.message || err));
+      captureFailed(null, err);
+    }
+    if (!request_id) return origFetch(input, init);
+
+    let response;
+    try {
+      response = await origFetch(input, init);
+    } catch (err) {
+      core.failRequest(request_id, 'fetch_error');
       throw err;
     }
+
+    try {
+      consume({ response: response.clone(), parser, core, request_id, getNavEpoch, onMetric })
+        .catch((err) => captureFailed(request_id, err));
+    } catch (err) {
+      captureFailed(request_id, err);
+    }
+    return response;
   };
 
   return function uninstall() {

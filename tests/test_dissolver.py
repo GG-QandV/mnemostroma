@@ -31,11 +31,22 @@ def _make_sb(session_id, importance="important", intensity=0.0, age_days=0, conf
 
 
 class _MockCtx:
+    """Метки раздают и снимают настоящие методы SystemContext.
+
+    Своя копия этой логики в моке уже один раз разошлась с оригиналом и пропустила
+    добавление чанковых меток: тесты проходили, а метки вытесненных сессий оставались.
+    """
+
     def __init__(self, dim=4):
+        from mnemostroma.core import SystemContext
+
         self.ram_index = {}
         self.sid_to_id = {}
         self.id_to_sid = {}
+        self.sid_to_chunk_labels = {}
         self._next_session_label = 0
+        self.allocate_chunk_label = SystemContext.allocate_chunk_label.__get__(self)
+        self.release_session_labels = SystemContext.release_session_labels.__get__(self)
         self.session_index = MatrixSearch(dim=dim)
         self.persistence = None
         self.db = None
@@ -53,6 +64,9 @@ class _MockCtx:
             self.sid_to_id[session_id] = label
             self.id_to_sid[label] = session_id
         return self.sid_to_id[session_id]
+
+    def __repr__(self) -> str:      # оставляет читаемым вывод assert
+        return f"<_MockCtx sessions={len(self.ram_index)}>"
 
 
 def _add_session(ctx, sb, embedding=None):

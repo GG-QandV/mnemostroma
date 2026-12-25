@@ -7,6 +7,8 @@ from typing import Any
 
 import aiosqlite
 
+from ..core.redact import mask_secrets
+
 logger = logging.getLogger("mnemostroma.logging")
 
 class LogWriter:
@@ -81,7 +83,7 @@ class LogWriter:
             int(time.time() * 1000),
             component,
             event,
-            json.dumps(data, ensure_ascii=False),
+            mask_secrets(json.dumps(data, ensure_ascii=False)),
             latency_ms,
             session_id,
             level,

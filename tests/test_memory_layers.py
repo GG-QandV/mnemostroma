@@ -58,8 +58,10 @@ async def mock_ctx():
     
     # Dissolver
     ctx.dissolver = Dissolver(ctx)
-    
-    return ctx
+
+    yield ctx
+    await db_manager.stop()
+    await db.close()  # an open aiosqlite thread keeps the interpreter from exiting
 
 @pytest.fixture
 async def conductor(mock_ctx):

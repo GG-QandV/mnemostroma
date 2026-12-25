@@ -11,14 +11,14 @@ import os
 from typing import Any
 
 from mnemostroma.gateway.config import GatewayConfig
-from mnemostroma.gateway.memory_injector import MemoryInjector
+from mnemostroma.gateway.memory_injector import TextMemoryInjector
 from mnemostroma.gateway.observer import CompletionObserver
 from mnemostroma.gateway.routes import create_app as _create_app
 from mnemostroma.integration.proxy import ConductorProxy
 
 
 class ConductorProxyMemoryInjector:
-    """Wraps ConductorProxy.inject() into the Gateway MemoryInjector port."""
+    """Wraps ConductorProxy.inject() into the TextMemoryInjector (str->str) port."""
 
     def __init__(self, proxy: ConductorProxy, max_tokens: int = 600) -> None:
         self._proxy = proxy
@@ -65,7 +65,7 @@ def create_gateway_app(
     will not work.
     """
     token = os.environ.get(config.token_env, "")
-    memory_injector: MemoryInjector | None = None
+    memory_injector: TextMemoryInjector | None = None
     completion_observer: CompletionObserver | None = None
 
     if proxy is not None:

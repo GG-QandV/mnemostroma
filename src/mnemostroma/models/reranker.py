@@ -5,6 +5,9 @@ import os
 
 logger = logging.getLogger(__name__)
 
+# Position limit of the BERT cross-encoder; longer pairs are truncated.
+MAX_TOKENS = 512
+
 class TinyBERTReranker:
     """ONNX wrapper for TinyBERT-L2-v2 cross-encoder.
     
@@ -35,26 +38,27 @@ class TinyBERTReranker:
             with footprint.measure(f"reranker:{self.model_path}"):
                 self.session = InferenceSession(self.model_path)
             self.tokenizer = Tokenizer.from_file(self.tokenizer_path)
+            self.tokenizer.enable_truncation(max_length=MAX_TOKENS)
             self._loaded = True
             logger.info("Successfully loaded TinyBERT Reranker ONNX")
         except Exception as e:
             logger.error(f"Failed to load TinyBERT ONNX: {e}")
             raise
 
-    def rerank(self, query: str, candidates: list[str]) -> list[tuple[str, float]]:
-        """Rerank candidates against query."""
+    def score(self, query: str, candidates: list[str]) -> list[float]:
+        """Raw relevance scores in input order (no sorting, no doc matching)."""
         if not candidates:
             return []
-            
+
         if not self._loaded:
             self._load()
-            
+
         try:
-            scores = []
+            scores: list[float] = []
             for doc in candidates:
-                # [CLS] query [SEP] doc [SEP]
-                pair = f"[CLS] {query} [SEP] {doc} [SEP]"
-                tokens = self.tokenizer.encode(pair)
+                # Sentence pair: the tokenizer adds [CLS]/[SEP] and marks the
+                # document with token_type_id 1.
+                tokens = self.tokenizer.encode(query, doc)
                 
                 inputs = {
                     "input_ids": [tokens.ids],
@@ -71,11 +75,16 @@ class TinyBERTReranker:
                 else:
                     score = float(outputs[0]) # regression raw score
                     
-                scores.append((doc, score))
-                
-            # Returns sorted pairs (highest score first)
-            return sorted(scores, key=lambda x: -x[1])
-            
+                scores.append(score)
+
+            return scores
+
         except Exception as e:
             logger.error(f"Reranking failed: {e}")
             raise
+
+    def rerank(self, query: str, candidates: list[str]) -> list[tuple[str, float]]:
+        """Rerank candidates against query: sorted (doc, score) pairs, highest first."""
+        raw_scores = self.score(query, candidates)
+        pairs = list(zip(candidates, raw_scores, strict=True))
+        return sorted(pairs, key=lambda x: -x[1])

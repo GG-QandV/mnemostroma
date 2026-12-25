@@ -28,11 +28,19 @@ from .common import (
     OBSERVE_TOKEN,
     TOKEN,
     EXTENSION_ORIGIN_REGEX,
+    LOCAL_CORS_ORIGIN_REGEX,
+    HostGuardMiddleware,
     LocalOwnerMiddleware,
     PrivateNetworkAccessMiddleware,
     check_localhost,
+    request_has_token,
+    token_matches,
     safe_ipc_call,
+    observe_fields,
+    tool_failure,
+    tool_result_text,
 )
+from .body_limit import MIB, BodyLimitMiddleware
 
 # ── Tool list (keep in sync with mcp_stdio_adapter.py) ──────────────
 from .mcp_stdio_adapter import _TOOLS  # Reuse tools definition from stdio adapter
@@ -62,15 +70,10 @@ def _make_mcp_server(conductor=None) -> Server:
                 result = _serialize(raw)
             else:
                 result = await safe_ipc_call(name, arguments)
-            text = json.dumps(
-                result if isinstance(result, (dict, list)) else {"result": result},
-                default=str,
-                ensure_ascii=False,
-            )
-            return [TextContent(type="text", text=text)]
         except Exception as exc:
             logger.error(f"call_tool {name!r} failed: {exc}", exc_info=True)
-            return [TextContent(type="text", text=json.dumps({"error": str(exc)}))]
+            raise tool_failure(exc) from None
+        return [TextContent(type="text", text=tool_result_text(result))]
 
     return srv
 
@@ -83,10 +86,7 @@ class ASGIAppWrapper:
         await self.app(scope, receive, send)
 
 def _check_auth(request: Request) -> bool:
-    bearer  = request.headers.get("Authorization", "")
-    api_key = request.headers.get("api-key", "")
-    query   = request.query_params.get("token", "")
-    return bearer == f"Bearer {TOKEN}" or api_key == TOKEN or query == TOKEN
+    return request_has_token(request, TOKEN, "token")
 
 
 async def handle_mcp(scope, receive, send):
@@ -120,7 +120,8 @@ async def handle_health(request: Request):
         await safe_ipc_call("ctx_active", {})
         return JSONResponse({"status": "ok", "daemon": "connected", "mcpConfirmed": True})
     except Exception as e:
-        return JSONResponse({"status": "error", "daemon": str(e)}, status_code=503)
+        logger.warning("health: daemon unreachable: %s", e)
+        return JSONResponse({"status": "error", "daemon": "disconnected"}, status_code=503)
 
 # ── Starlette App (Observe Receiver - Localhost only) ─────────────────
 
@@ -134,19 +135,21 @@ from mnemostroma.integration.tunnel.observe_handlers import (
 async def handle_observe(request: Request):  # PATCH-2026-05-17
     # Localhost (extension) or valid token required
     auth = request.headers.get("X-Mnemo-Token")
-    if not check_localhost(request) and (not auth or auth != OBSERVE_TOKEN):
+    if not check_localhost(request) and not token_matches(auth, OBSERVE_TOKEN):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
         data = await request.json()
-        session_id = data.get("session_id")
-        text = data.get("text")
+        session_id, text = observe_fields(data)
         if not session_id or not text:
             return JSONResponse({"error": "missing session_id or text"}, status_code=400)
         
         await safe_ipc_call("observe", {"session_id": session_id, "text": text})
         return JSONResponse({"ok": True})
-    except Exception as e:
-        return JSONResponse({"error": str(e)}, status_code=500)
+    except ValueError:
+        return JSONResponse({"error": "invalid JSON"}, status_code=400)
+    except Exception:
+        logger.error("observe failed", exc_info=True)
+        return JSONResponse({"error": "internal error"}, status_code=500)
 
 # ── Unified Runner ────────────────────────────────────────────────────
 
@@ -194,8 +197,11 @@ def make_mcp_app(conductor=None):
             Route("/mcp-config", endpoint=handle_mcp_config, methods=["GET"]),
         ],
         middleware=[
+            Middleware(HostGuardMiddleware),
+            Middleware(BodyLimitMiddleware, max_bytes=8 * MIB),
             Middleware(PrivateNetworkAccessMiddleware),
-            Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]),
+            Middleware(CORSMiddleware, allow_origin_regex=LOCAL_CORS_ORIGIN_REGEX,
+                       allow_methods=["*"], allow_headers=["*"]),
         ]
     )
 
@@ -211,6 +217,7 @@ def make_observe_app():
         ],
         middleware=[
             Middleware(LocalOwnerMiddleware),
+            Middleware(BodyLimitMiddleware, max_bytes=8 * MIB),
             Middleware(PrivateNetworkAccessMiddleware),
             Middleware(CORSMiddleware, allow_origin_regex=EXTENSION_ORIGIN_REGEX,
                        allow_methods=["*"], allow_headers=["*"]),
@@ -230,12 +237,11 @@ async def run(
     host: str = "127.0.0.1",
 ) -> None:
     embedded = conductor is not None
-    mcp_host = host if embedded else "0.0.0.0"
 
     quiet_uvicorn_shutdown()
     mcp_config = uvicorn.Config(
         make_mcp_app(conductor=conductor),
-        host=mcp_host,
+        host=host,
         port=port,
         log_level="warning" if embedded else "info",
         timeout_keep_alive=120,
@@ -258,7 +264,7 @@ async def run(
         else:
             logger.info("  Observe: Port 8766 already in use (handled by another adapter)")
     else:
-        logger.info("Embedded MCP HTTP server starting on %s:%s", mcp_host, port)
+        logger.info("Embedded MCP HTTP server starting on %s:%s", host, port)
 
     results = await asyncio.gather(
         *(s.serve() for s in servers),

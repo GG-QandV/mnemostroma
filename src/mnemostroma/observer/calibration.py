@@ -79,12 +79,9 @@ class CalibrationCollector:
         )
         # Log calibration event for watch/dashboard observability
         try:
-            import asyncio
-
-            asyncio.ensure_future(
-            )
-        except Exception:
-            pass
+            from ..core.tasks import spawn
+        except Exception as e:
+            logger.warning(f"Calibration event not logged: {e}")
 
     def _write_config(self, threshold: float) -> None:
         """Persist calibrated threshold to config.json."""

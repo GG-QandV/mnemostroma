@@ -86,9 +86,23 @@ async def handle_connect(
         )
         return
 
-    # INTERCEPT: существующая MITM-логика (self-signed CA, декрипт, inject, форвард)
-    _warn_inject_hook_unused(client)
-    await mitm_intercept(reader, writer, target_host, client, target_port, cfg)
+    # INTERCEPT counts against the same tunnel budget as passthrough;
+    # otherwise intercept connections could bypass max_concurrent_tunnels.
+    if not _try_acquire_slot(cfg):
+        logger.info(
+            "proxy.tunnel_error type=max_concurrent_exceeded host=%s:%s max=%d",
+            target_host,
+            target_port,
+            cfg.max_concurrent_tunnels,
+        )
+        await respond_and_close(writer, 503, "Too many concurrent tunnels")
+        return
+    try:
+        # INTERCEPT: the existing MITM logic (self-signed CA, decrypt, inject, forward)
+        _warn_inject_hook_unused(client)
+        await mitm_intercept(reader, writer, target_host, client, target_port, cfg)
+    finally:
+        _release_slot()
 
 
 # Профили, для которых уже сообщено о недиспетчеризуемом inject_hook — предупреждаем
@@ -188,7 +202,7 @@ async def raw_tcp_tunnel(
         timeout=connect_timeout,
     )
     try:
-        await _drain_connect_headers(reader)
+        await _drain_connect_headers(reader, timeout=connect_timeout)
         writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
         await writer.drain()
         await _run_relays(
@@ -324,11 +338,19 @@ async def _relay(
             dst.write_eof()
 
 
-async def _drain_connect_headers(reader: asyncio.StreamReader) -> None:
-    while True:
-        line = await reader.readline()
-        if line in (b"\r\n", b"\n", b""):
-            return
+async def _drain_connect_headers(reader: asyncio.StreamReader, timeout: float = 10.0) -> None:
+    async def _drain() -> None:
+        while True:
+            line = await reader.readline()
+            if line in (b"\r\n", b"\n", b""):
+                return
+
+    # A client that sends CONNECT but never ends the headers must not hold
+    # the tunnel slot (and the upstream socket) forever.
+    if timeout and timeout > 0:
+        await asyncio.wait_for(_drain(), timeout=timeout)
+    else:
+        await _drain()
 
 
 async def _close_quietly(writer: asyncio.StreamWriter | None) -> None:
@@ -337,8 +359,8 @@ async def _close_quietly(writer: asyncio.StreamWriter | None) -> None:
     try:
         writer.close()
         await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
-    except Exception:
-        pass
+    except (OSError, RuntimeError) as e:
+        logger.debug("error closing writer: %s", e)
 
 
 async def respond_and_close(

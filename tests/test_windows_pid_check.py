@@ -43,6 +43,7 @@ def test_pid_file_restored_when_missing(tmp_path):
     mock_proc = MagicMock()
     mock_proc.pid = 1234
     mock_proc.info = {"cmdline": ["python", "-m", "mnemostroma", "conductor"]}
+    mock_proc.environ.return_value = {}  # no HOME: our own daemon
     with patch("psutil.process_iter", return_value=[mock_proc]):
         _ensure_pid_file(tmp_path)
     assert (tmp_path / "daemon.pid").read_text() == "1234"

@@ -190,12 +190,21 @@ class TestMakeAppWithConfig:
                 r = c.request("GET", path)
                 assert r.status_code != 404, f"{path} not found"
 
-    def test_make_app_invalid_config_raises(self, tmp_path):
-        from mnemostroma.integration.mcp_oauth_adapter import make_app
+    def test_make_app_invalid_config_falls_back_to_builtin(self, tmp_path, mock_sm):
+        # New behaviour: a broken routes.json no longer raises at startup;
+        # make_app serves the built-in routes (all requiring login) instead.
+        from mnemostroma.integration.mcp_oauth_adapter import make_app, DEFAULT_ROUTES
         p = tmp_path / "bad_routes.json"
         p.write_text(json.dumps({"routes": {"/x": {"auth": "not_a_list"}}}))
-        with pytest.raises(ValueError):
-            make_app(str(p))
+        with patch(
+            "mnemostroma.integration.mcp_oauth_adapter.StreamableHTTPSessionManager",
+            return_value=mock_sm,
+        ):
+            app = make_app(str(p))
+        with TestClient(app, base_url="http://127.0.0.1") as c:
+            assert app.state.route_config.routes == DEFAULT_ROUTES
+            assert c.get("/x").status_code == 404
+            assert c.get("/mcp").status_code == 401
 
     def test_make_app_service_routes_present(self, mock_sm):
         from mnemostroma.integration.mcp_oauth_adapter import make_app
@@ -545,4 +554,4 @@ class TestConfigAndProxyIntegration:
             tracking_call,
         )
         client.get("/mcp-config")
-        assert "health" in calls
+        assert "ctx_active" in calls

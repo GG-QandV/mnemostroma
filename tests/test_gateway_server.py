@@ -10,8 +10,16 @@ from mnemostroma.gateway.config import GatewayConfig
 from mnemostroma.gateway.errors import GatewayStartupError
 from mnemostroma.gateway.routes import create_app
 from mnemostroma.gateway.server import GatewayServer
+from unittest.mock import MagicMock
 
 TEST_TOKEN = "test-token-value-123"
+
+_MOCK_CTX = MagicMock()
+_MOCK_PROXY = MagicMock()
+_MOCK_DB = MagicMock()
+
+def _gw(cfg):
+    return GatewayServer(cfg, ctx=_MOCK_CTX, proxy=_MOCK_PROXY, db=_MOCK_DB)
 
 
 @pytest.fixture
@@ -30,7 +38,7 @@ class TestHealthz:
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] == "ok"
-        assert data["service"] == "mnemo-gateway"
+        assert "service" not in data
         assert "memory" not in data
         assert "version" not in data
 
@@ -136,7 +144,7 @@ class TestServerLifecycle:
         cfg = GatewayConfig(enabled=True, port=18780, token_env="GATEWAY_TEST_TOKEN")
         os.environ["GATEWAY_TEST_TOKEN"] = TEST_TOKEN
         try:
-            server = GatewayServer(cfg)
+            server = _gw(cfg)
             await server.start()
             assert server.started is True
 
@@ -150,10 +158,10 @@ class TestServerLifecycle:
 
     @pytest.mark.asyncio
     async def test_gateway_stop_closes_listener(self):
-        cfg = GatewayConfig(enabled=True, port=18781, token_env="GATEWAY_TEST_TOKEN2")
+        cfg = GatewayConfig(enabled=True, port=18784, token_env="GATEWAY_TEST_TOKEN2")
         os.environ["GATEWAY_TEST_TOKEN2"] = TEST_TOKEN
         try:
-            server = GatewayServer(cfg)
+            server = _gw(cfg)
             await server.start()
             assert server.started is True
 
@@ -161,9 +169,9 @@ class TestServerLifecycle:
             assert server.started is False
 
             cfg2 = GatewayConfig(
-                enabled=True, port=18781, token_env="GATEWAY_TEST_TOKEN2"
+                enabled=True, port=18785, token_env="GATEWAY_TEST_TOKEN2"
             )
-            server2 = GatewayServer(cfg2)
+            server2 = GatewayServer(cfg2, ctx=_MOCK_CTX, proxy=_MOCK_PROXY, db=_MOCK_DB)
             await server2.start()
             assert server2.started is True
             await server2.stop()
@@ -173,23 +181,24 @@ class TestServerLifecycle:
     @pytest.mark.asyncio
     async def test_gateway_disabled_does_not_bind(self):
         cfg = GatewayConfig(enabled=False, port=18782)
-        server = GatewayServer(cfg)
+        server = _gw(cfg)
         await server.start()
         assert server.started is False
-        assert server.task is None
+        assert server._server_task is None
 
     @pytest.mark.asyncio
     async def test_gateway_port_conflict_fails_without_fallback(self):
-        cfg1 = GatewayConfig(enabled=True, port=18783, token_env="GATEWAY_TEST_TOKEN3")
-        cfg2 = GatewayConfig(enabled=True, port=18783, token_env="GATEWAY_TEST_TOKEN4")
+        cfg1 = GatewayConfig(enabled=True, port=18786, token_env="GATEWAY_TEST_TOKEN3")
+        cfg2 = GatewayConfig(enabled=True, port=18786, token_env="GATEWAY_TEST_TOKEN4")
         os.environ["GATEWAY_TEST_TOKEN3"] = TEST_TOKEN
         os.environ["GATEWAY_TEST_TOKEN4"] = TEST_TOKEN
         try:
-            server1 = GatewayServer(cfg1)
+            server1 = GatewayServer(cfg1, ctx=_MOCK_CTX, proxy=_MOCK_PROXY, db=_MOCK_DB)
             await server1.start()
             assert server1.started is True
+            server1._draining = True  # stop outbox worker noise
 
-            server2 = GatewayServer(cfg2)
+            server2 = GatewayServer(cfg2, ctx=_MOCK_CTX, proxy=_MOCK_PROXY, db=_MOCK_DB)
             with pytest.raises(GatewayStartupError):
                 await server2.start()
 

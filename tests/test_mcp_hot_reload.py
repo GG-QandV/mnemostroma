@@ -35,7 +35,7 @@ class MockResponse:
 
 @pytest.fixture(autouse=True)
 def patch_tokens(monkeypatch):
-    monkeypatch.setattr("mnemostroma.integration.mcp_oauth_adapter.TOKEN", TOKEN_VALUE)
+    monkeypatch.setattr("mnemostroma.integration.mcp_oauth_adapter.get_or_create_tunnel_token", lambda: TOKEN_VALUE)
 
 @pytest.fixture(autouse=True)
 def patch_ipc(monkeypatch):

@@ -9,12 +9,25 @@ import subprocess
 import sys
 import time
 
-# Ensure psutil is available
-try:
-    import psutil
-except ImportError:
-    # We are inside the main codebase, we assume psutil is either in current env or venv
-    pass
+# Stop order; also the order in which units are brought back.
+_SYSTEMD_UNITS = (
+    "mnemostroma.service",
+    "mnemostroma-daemon.service",
+    "mnemostroma-proxy.service",
+    "mnemostroma-watchdog.service",
+    "mnemostroma-ui.service",
+    "mnemostroma-tunnel.service",
+    "mnemostroma-serveo.service",
+)
+_UI_UNIT = "mnemostroma-ui.service"
+# What a bare start_services() call brings up.
+_DEFAULT_START_UNITS = (
+    "mnemostroma-daemon.service",
+    "mnemostroma-proxy.service",
+    "mnemostroma-watchdog.service",
+    "mnemostroma-ui.service",
+    "mnemostroma-tunnel.service",
+)
 
 
 def restart_daemon_services() -> None:
@@ -40,8 +53,39 @@ def restart_daemon_services() -> None:
     _cmd_on()
 
 
-def stop_services() -> None:
-    """Stop all Mnemostroma services based on the operating system."""
+def _systemctl(verb: str, unit: str, timeout: int) -> "subprocess.CompletedProcess[str] | None":
+    """Run one ``systemctl --user`` command; None if it could not be run at all."""
+    try:
+        return subprocess.run(
+            ["systemctl", "--user", verb, unit],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except Exception as e:
+        print(f"Failed to {verb} service {unit}: {e}")
+        return None
+
+
+def active_units() -> tuple[list[str], bool]:
+    """``(units running now, whether every state could be read)``."""
+    active: list[str] = []
+    all_read = True
+    for unit in _SYSTEMD_UNITS:
+        res = _systemctl("is-active", unit, timeout=5)
+        state = res.stdout.strip() if res is not None else ""
+        if not state:
+            # No answer (e.g. no user bus): do not guess, the user may have stopped it.
+            print(f"Cannot read the state of {unit}; it will not be started again.")
+            all_read = False
+        elif state in ("active", "activating", "reloading"):
+            active.append(unit)
+    return active, all_read
+
+
+def stop_services(skip: tuple[str, ...] = ()) -> bool:
+    """Stop all Mnemostroma services. False if a systemd unit could not be stopped."""
+    ok = True
     if sys.platform == "win32":
         # Windows: Stop SCM service and tasks
         print("Stopping Windows services and scheduled tasks...")
@@ -71,29 +115,24 @@ def stop_services() -> None:
             print(f"Failed to end Windows scheduled tasks: {e}")
     else:
         # Linux: Stop systemd user units
-        services: list[str] = [
-            "mnemostroma.service",
-            "mnemostroma-daemon.service",
-            "mnemostroma-proxy.service",
-            "mnemostroma-watchdog.service",
-            "mnemostroma-ui.service",
-            "mnemostroma-tunnel.service",
-            "mnemostroma-serveo.service"
-        ]
         print("Stopping systemd user services...")
-        for svc in services:
-            try:
-                subprocess.run(
-                    ["systemctl", "--user", "stop", svc],
-                    capture_output=True,
-                    timeout=5
-                )
-            except Exception as e:
-                print(f"Failed to stop service {svc}: {e}")
+        for unit in _SYSTEMD_UNITS:
+            if unit in skip:
+                continue
+            res = _systemctl("stop", unit, timeout=5)
+            if res is None:
+                ok = False
+            elif res.returncode not in (0, 5):  # 5: the unit is not installed
+                print(f"Failed to stop service {unit} (exit {res.returncode}): {res.stderr}")
+                ok = False
+    return ok
 
 
-def start_services() -> None:
-    """Start all Mnemostroma services back up based on the operating system."""
+def start_services(units: list[str] | None = None) -> bool:
+    """Start services again. False if any of them failed to start.
+
+    ``units`` limits the systemd units to start (ignored on Windows).
+    """
     if sys.platform == "win32":
         print("Starting Windows services...")
         try:
@@ -105,103 +144,92 @@ def start_services() -> None:
             )
             if res.returncode == 0:
                 print("Windows Service started successfully.")
-                return
+                return True
         except Exception as e:
             print(f"Failed to start Windows Service: {e}")
 
         try:
             # Fallback to scheduled tasks
-            subprocess.run(
+            res = subprocess.run(
                 ["schtasks", "/Run", "/TN", "Mnemostroma Daemon Watchdog"],
                 capture_output=True,
                 timeout=5
             )
+            if res.returncode != 0:
+                print(f"Failed to run Windows scheduled tasks (exit {res.returncode}).")
+                return False
             print("Scheduled tasks started.")
+            return True
         except Exception as e:
             print(f"Failed to run Windows scheduled tasks: {e}")
-    else:
-        print("Starting systemd user services...")
-        # Start daemon, proxy, watchdog, ui, tunnel
-        for svc in ["mnemostroma-daemon.service", "mnemostroma-proxy.service", "mnemostroma-watchdog.service", "mnemostroma-ui.service", "mnemostroma-tunnel.service"]:
-            try:
-                subprocess.run(
-                    ["systemctl", "--user", "start", svc],
-                    capture_output=True,
-                    timeout=10
-                )
-                print(f"Started {svc}")
-            except Exception as e:
-                print(f"Failed to start service {svc}: {e}")
+            return False
+
+    ok = True
+    print("Starting systemd user services...")
+    for unit in _DEFAULT_START_UNITS if units is None else units:
+        res = _systemctl("start", unit, timeout=10)
+        if res is None:
+            ok = False
+        elif res.returncode != 0:
+            print(f"Failed to start service {unit} (exit {res.returncode}): {res.stderr}")
+            ok = False
+        else:
+            print(f"Started {unit}")
+    return ok
 
 
-def emergency_cleanup(restart_services: bool = True) -> None:
-    """Aggressively terminate rogue Mnemostroma and MCP processes while preserving tray/IDE.
+def emergency_cleanup(restart_services: bool = True) -> bool:
+    """Terminate leftover Mnemostroma processes, sparing the tray and this process tree.
+
+    Only processes that run Mnemostroma code on our data directory are touched.
 
     Args:
-        restart_services: Whether to restart the core services after killing zombie processes.
+        restart_services: Whether to start again the services that were running before.
+
+    Returns:
+        False if a service could not be stopped or brought back.
     """
-    # 1. Stop existing services
-    stop_services()
+    try:
+        import psutil
+
+        from mnemostroma.core.proc_match import is_mnemostroma_cmdline, uses_our_home
+    except ImportError:
+        print("Error: 'psutil' is required for cleanup logic.")
+        return False
+
+    windows = sys.platform == "win32"
+    # Must be read before anything is stopped.
+    running, states_known = ([], True) if windows or not restart_services else active_units()
+
+    # 1. Stop existing services. The tray unit stays: this code may be running inside it.
+    ok = stop_services(skip=(_UI_UNIT,))
 
     # Give them a moment to stop
     time.sleep(1.0)
 
     # 2. Identify target processes and kill them
-    targets: list[str] = [
-        "-m mnemostroma",
-        "bin/mnemostroma",
-        "mnemostroma.exe",
-        "context-manager/mcp/server.js",
-        "perplexity-mcp",
-        "mcp_stdio_adapter"
-    ]
-
-    # Explicitly avoid killing these (suicide prevention)
-    avoid_keywords: list[str] = [
-        "tray_pyqt",
-        "tray.py",
-        "tray_old_pystray",
-        "clean-zombies.py",
-        "cleanup.py",
-        "language_server",
-        "Code",
-        "antigravity",
-        "python-lsp"
-    ]
-
-    my_pid = os.getpid()
+    protected = {os.getpid()} | {p.pid for p in psutil.Process().parents()}
     killed = 0
     errors = 0
-
-    try:
-        import psutil
-    except ImportError:
-        print("Error: 'psutil' is required for cleanup logic.")
-        return
 
     for p in psutil.process_iter(['pid', 'cmdline', 'name']):
         try:
             pid = p.info['pid']
-            if pid == my_pid:
+            if pid in protected:
                 continue
 
             cmdline = p.info['cmdline'] or []
-            cmd_str = " ".join(cmdline)
-
-            # Avoid suicide / IDE processes
-            if any(k in cmd_str for k in avoid_keywords):
+            if not is_mnemostroma_cmdline(cmdline) or not uses_our_home(p):
                 continue
 
-            # If any target string is in the process command
-            if any(t in cmd_str for t in targets):
-                print(f"🗡️  Killing PID {pid}: {cmd_str[:80]}...")
-                p.terminate()
-                try:
-                    p.wait(timeout=2)
-                except psutil.TimeoutExpired:
-                    print(f"   ↳ Force killing PID {pid}...")
-                    p.kill()
-                killed += 1
+            print(f"🗡️  Killing PID {pid}: {' '.join(cmdline)[:80]}...")
+            p.terminate()
+            try:
+                p.wait(timeout=2)
+            except psutil.TimeoutExpired:
+                print(f"   ↳ Force killing PID {pid}...")
+                p.kill()
+            killed += 1
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             errors += 1
         except Exception as e:
@@ -216,5 +244,11 @@ def emergency_cleanup(restart_services: bool = True) -> None:
     # 3. Restart services if requested
     if restart_services:
         time.sleep(1.0)
-        start_services()
-        print("Services restarted successfully.")
+        if not windows and not running:
+            print("No running Mnemostroma units were found before cleanup; nothing restarted.")
+        elif not start_services(None if windows else running):
+            print("Service restart FAILED - see the messages above.")
+            ok = False
+        elif states_known:
+            print("Services restarted successfully.")
+    return ok and states_known

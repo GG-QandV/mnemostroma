@@ -2,14 +2,14 @@
 
 ### The memory layer for AI agents
 
-![Version](https://img.shields.io/badge/version-v2.6.6-blue)
+![Version](https://img.shields.io/badge/version-v2.6.8-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![Tests](https://img.shields.io/badge/tests-1899%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-FSL--1.1--MIT-lightgrey)
 
 > *μνήμη (mnḗmē, memory) + στρῶμα (strôma, layer) — the substrate everything rests on.*
 
-> **v2.6.6 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.6.8 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 > **NEW:** Gateway Provider Dispatch — OpenAI-compatible non-streaming Chat Completions with memory injection, observation, admission control and response normalization. See [GATEWAY_PROVIDER.md](./docs/GATEWAY_PROVIDER.md).
 
 ---
@@ -165,7 +165,7 @@ This is not a database with TTL. This is how human memory works.
 
 ## Status
 
-**Current:** v2.6.6 | 2026-12-02
+**Current:** v2.6.8 | 2026-12-25
 
 | Component | Status |
 |---|---|
@@ -197,7 +197,7 @@ This is not a database with TTL. This is how human memory works.
 
 **Requires Python 3.12+**
 
-> **v2.6.6 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.6.8 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 
 ---
 
@@ -372,7 +372,6 @@ connection reset (`000`).
   in `~/.mnemostroma/config.json`).
 - Adding a client = a config object in `mitm_proxy.clients[]`, no code changes.
   See [docs/proxy/adding-a-new-client.md](docs/proxy/adding-a-new-client.md).
-- Design: [docs/adr/ADR-005-mitm-proxy-client-scoping.md](docs/adr/ADR-005-mitm-proxy-client-scoping.md).
 
 ## Updating
 
@@ -633,7 +632,7 @@ To connect Mnemostroma as a Custom Connector in **Claude.ai → Settings → Int
 
 ---
 
-## ![tunnel](assets/plug-thin.svg) Remote MCP — Web Chat Integration
+## <img src="https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/src/extension/assets/plug-thin.svg" width="28" height="28" align="center" /> Remote MCP — Web Chat Integration
 
 Connect Mnemostroma to **Claude.ai**, **ChatGPT**, **Perplexity**, and **Grok**
 directly in the browser — no extension needed, no manual tunnel setup.
@@ -681,7 +680,7 @@ On first run, `cloudflared` (~35 MB) is downloaded automatically. You will see:
 | **Grok** | Settings → MCP → Server URL + Bearer token | Paste URL + token from `cat ~/.mnemostroma/tunnel_token` |
 
 > **Note:** The public URL changes every time you restart the tunnel (free Cloudflare plan).
-> For a permanent URL, see [Permanent Tunnel Setup](docs/TUNNEL_SETUP.md#permanent-url).
+> For a permanent URL, see [Permanent Tunnel Setup](docs/tunnel/TUNNEL_SETUP.md).
 
 ### Register as autostart service
 
@@ -722,7 +721,8 @@ The tunnel state is read from `~/.mnemostroma/tunnel_url` and `~/.mnemostroma/cl
 - The tunnel uses a dedicated `~/.mnemostroma/tunnel_token` — isolated from
   your local `ssetoken`. Revoking tunnel access doesn't affect local IDE connections.
 - All traffic between the chat and Mnemostroma is encrypted via Cloudflare HTTPS.
-- Claude.ai and ChatGPT use OAuth 2.0 with PKCE. Access is granted only after you enter the secret from `~/.mnemostroma/oauth_consent_secret` on the consent page.
+- Claude.ai and ChatGPT use OAuth 2.0 with PKCE. Access is granted only after you enter the secret from `~/.mnemostroma/oauth_consent_secret` on the consent page. The approval survives restarts; changing the secret withdraws all approvals.
+- Links with a key in the URL (Grok) carry a key derived from the token, not the token itself. Copy them from the tray, the extension or `/mcp-config`.
 - Your conversation content is never stored by Cloudflare — only the MCP protocol
   messages (tool calls and results) pass through the tunnel.
 
@@ -961,7 +961,7 @@ Cloud Sync, Subconscious Layer (personalized models), Shared Experience, and Tea
 ---
 
 *Mnemostroma — the memory layer for AI agents*
-*offline · ~100MB working / 1050MB peak · ~20ms · 1899 tests · v2.6.6*
+*offline · ~100MB working / 1050MB peak · ~20ms · 3019 tests · v2.6.8*
 
 # [mnemostroma-protocol]
 

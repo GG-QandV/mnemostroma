@@ -1,10 +1,10 @@
 [Unit]
 Description=Mnemostroma Tunnel HTTP Keepalive
 ConditionPathExists=%h/.mnemostroma/tunnel_url
-ConditionUnitState=mnemostroma-tunnel.service=active
 
 [Service]
 Type=oneshot
+ExecCondition=/usr/bin/env systemctl --user is-active --quiet mnemostroma-tunnel.service
 ExecStart=/bin/sh -c '\
   URL=$(cat %h/.mnemostroma/tunnel_url 2>/dev/null) && \
   [ -n "$URL" ] && \

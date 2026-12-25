@@ -41,6 +41,7 @@ def test_setup_copies_extension_when_missing(tmp_path, monkeypatch):
     (ext_src / "manifest.json").write_text("{}", encoding="utf-8")
     monkeypatch.setenv("MNEMO_DIR", str(tmp_path / ".mnemostroma"))
     monkeypatch.setattr("mnemostroma.cli.commands._MNEMO_DIR", tmp_path / ".mnemostroma")
+    monkeypatch.setattr("mnemostroma.cli.commands._LOCAL_BIN_DIR", tmp_path / ".local" / "bin")
 
     with patch("mnemostroma.cli.commands.EXT_SRC", ext_src), \
          patch("mnemostroma.cli.commands._install_models"), \
@@ -59,6 +60,7 @@ def test_setup_does_not_overwrite_existing_extension(tmp_path, monkeypatch):
     (ext_dst / "manifest.json").write_text('{"existing": true}', encoding="utf-8")
     monkeypatch.setenv("MNEMO_DIR", str(tmp_path / ".mnemostroma"))
     monkeypatch.setattr("mnemostroma.cli.commands._MNEMO_DIR", tmp_path / ".mnemostroma")
+    monkeypatch.setattr("mnemostroma.cli.commands._LOCAL_BIN_DIR", tmp_path / ".local" / "bin")
 
     with patch("mnemostroma.cli.commands._install_models"), \
          patch("mnemostroma.setup.tls.generate_passthrough_tls", return_value=("cert", "key", "ca")), \
@@ -72,6 +74,7 @@ def test_setup_does_not_overwrite_existing_extension(tmp_path, monkeypatch):
 def test_setup_survives_missing_ext_src(tmp_path, monkeypatch):
     monkeypatch.setenv("MNEMO_DIR", str(tmp_path / ".mnemostroma"))
     monkeypatch.setattr("mnemostroma.cli.commands._MNEMO_DIR", tmp_path / ".mnemostroma")
+    monkeypatch.setattr("mnemostroma.cli.commands._LOCAL_BIN_DIR", tmp_path / ".local" / "bin")
     with patch("mnemostroma.cli.commands.EXT_SRC", tmp_path / "nonexistent"), \
          patch("mnemostroma.cli.commands._install_models"), \
          patch("mnemostroma.setup.tls.generate_passthrough_tls", return_value=("cert", "key", "ca")), \

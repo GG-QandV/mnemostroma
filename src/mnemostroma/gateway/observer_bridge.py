@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
+from mnemostroma.core.redact import mask_secrets
 from mnemostroma.gateway.models import GatewayRequest
 from mnemostroma.gateway.outbox import GatewayOutbox, ObservationEvent
 
@@ -32,7 +33,7 @@ class ObserverBridge:
             client_id=request.client_id,
             project_id=request.project_id,
             role="user",
-            text=text,
+            text=mask_secrets(text),
             status="complete",
             provider_id=request.provider_id,
             model=request.model,
@@ -65,7 +66,7 @@ class ObserverBridge:
             client_id=request.client_id,
             project_id=request.project_id,
             role="assistant",
-            text=text,
+            text=mask_secrets(text),
             status=status,
             provider_id=request.provider_id,
             model=request.model,

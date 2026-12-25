@@ -313,3 +313,19 @@ async def test_ipc_server_cancels_cleanly(tmp_path):
             await task
         except asyncio.CancelledError:
             pass  # Expected — serve_forever raises CancelledError on cancel
+
+
+# ── Conductor: dispatch ctx_help ─────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_conductor_dispatch_ctx_help():
+    """Conductor.dispatch('ctx_help', ...) returns the guide correctly."""
+    from mnemostroma.conductor import Conductor
+
+    conductor = Conductor()
+    conductor.ctx = MagicMock()
+
+    result = await conductor.dispatch("ctx_help", {})
+    assert "guide" in result
+    assert "Mnemostroma Tools Guide" in result["guide"]
+

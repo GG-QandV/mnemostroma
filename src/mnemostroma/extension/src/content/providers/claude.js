@@ -2,8 +2,7 @@ import { makeParser, parseJsonSafe } from './base.js';
 
 export default makeParser('claude', '1.0.0', {
   allowlist: {
-    hostname: 'claude.ai',
-    pathPrefix: '/api/',
+    hostnames: ['claude.ai'],
     methods: ['POST'],
   },
   matchRequest(meta) {

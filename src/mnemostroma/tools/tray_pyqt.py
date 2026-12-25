@@ -11,8 +11,8 @@ Colour legend:
   Yellow #FFC107  — warning (WARNING-level log in last 60s)
   Red    #E53935  — error / daemon not responding
 """
+import contextlib
 import logging
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -25,15 +25,14 @@ from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from mnemostroma.integration.tunnel.state import (
     TunnelState,
-    _kill_port_occupants,
     force_kill_tunnel,
     get_tunnel_token,
     get_tunnel_url,
     kill_orphan_tunnel_processes,
-    kill_own_cloudflared,
     read_snapshot,
 )
 from mnemostroma.integration.tunnel.ui_meta import get_meta
+from mnemostroma.tools.tray_status import detect_status as _detect_status
 
 logger = logging.getLogger("mnemostroma.tray")
 
@@ -82,15 +81,14 @@ def _wait_for_adapter(port: int, timeout: float = _ADAPTER_READY_TIMEOUT) -> boo
     import urllib.request
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        try:
+        # Adapter not ready yet is expected while polling; caller reports final timeout.
+        with contextlib.suppress(OSError, ValueError):
             with urllib.request.urlopen(
                 f"http://127.0.0.1:{port}/health",
                 timeout=1.0
             ) as r:
                 if r.status == 200:
                     return True
-        except Exception:
-            pass
         time.sleep(_ADAPTER_POLL_INTERVAL)
     return False
 
@@ -181,55 +179,6 @@ def _make_icon(status: str) -> QIcon:
 
     painter.end()
     return QIcon(pixmap)
-
-
-def _detect_status(db_path: Path) -> str:
-    """Query logs.db and return current status string."""
-    if not db_path.exists():
-        return _ST_ERROR
-
-    try:
-        conn = sqlite3.connect(str(db_path), timeout=2)
-        now_ms = int(time.time() * 1000)
-
-        # Last any event
-        row = conn.execute(
-            "SELECT ts, level FROM onnx_logs ORDER BY ts DESC LIMIT 1"
-        ).fetchone()
-
-        if row is None:
-            conn.close()
-            return _ST_IDLE
-
-        last_ts, last_level = row
-        secs_ago = (now_ms - last_ts) / 1000
-
-        # Errors in last 60s
-        errors = conn.execute(
-            "SELECT COUNT(*) FROM onnx_logs WHERE level='ERROR' AND ts > ?",
-            (now_ms - 60_000,)
-        ).fetchone()[0]
-
-        # Warnings in last 60s
-        warnings = conn.execute(
-            "SELECT COUNT(*) FROM onnx_logs WHERE level='WARNING' AND ts > ?",
-            (now_ms - 60_000,)
-        ).fetchone()[0]
-
-        conn.close()
-
-        if errors:
-            return _ST_ERROR
-        if warnings:
-            return _ST_WARNING
-        if secs_ago < 5:
-            return _ST_PROCESSING
-        if secs_ago < 30:
-            return _ST_CONNECTED
-        return _ST_IDLE
-
-    except Exception:
-        return _ST_ERROR
 
 
 class DaemonTrayApp(QApplication):
@@ -427,8 +376,6 @@ class DaemonTrayApp(QApplication):
         )
 
         def _do():
-            _kill_port_occupants(OAUTH_PORT)
-            time.sleep(0.3)
             cmd = resolve_mnemostroma_executable() + ["tunnel", "start", "--background"]
             _run_headless(cmd)
             ok = _wait_for_adapter(OAUTH_PORT)
@@ -453,41 +400,37 @@ class DaemonTrayApp(QApplication):
         _run_headless(cmd)
 
     def _on_tunnel_restart(self) -> None:
-        """Kill own adapter + own cloudflared → освободить порт → пауза → start.
-
-        Никакой «охоты» по имени процесса: чужие туннели (системный
-        cloudflared.service, cloudflared-ksg-gw.service ACP-A2A шлюза)
-        не затрагиваются.
-        """
+        """Through the CLI: killing only the adapter makes its manager bring it back."""
         def _do():
             from mnemostroma.integration.tunnel.resolve import (
                 resolve_mnemostroma_executable,
             )
-            force_kill_tunnel()
-            kill_own_cloudflared()
-            _kill_port_occupants(OAUTH_PORT)
-            time.sleep(1.5)
-            cmd = resolve_mnemostroma_executable() + ["tunnel", "start", "--background"]
-            _run_headless(cmd)
+            _run_headless(resolve_mnemostroma_executable() + ["tunnel", "restart"])
 
         import threading
         threading.Thread(target=_do, daemon=True).start()
 
     def _on_tunnel_force_kill(self) -> None:
-        force_kill_tunnel()
-        orphans = kill_orphan_tunnel_processes()
-        count = len(orphans)
-        msg = (
-            f"Killed {count} tunnel process(es): {orphans}"
-            if orphans
-            else "No tunnel processes found."
-        )
-        self.tray_icon.showMessage(
-            "Tunnel Force Kill",
-            msg,
-            QSystemTrayIcon.MessageIcon.Information,
-            3000,
-        )
+        def _do():
+            from mnemostroma.integration.tunnel.resolve import resolve_mnemostroma_executable
+            # systemd and the manager first: both would bring a killed adapter back.
+            try:
+                stopped = subprocess.run(
+                    resolve_mnemostroma_executable() + ["tunnel", "stop"],
+                    capture_output=True, timeout=60).returncode == 0
+            except (OSError, subprocess.TimeoutExpired) as e:
+                logger.warning("tunnel stop failed: %s", e)
+                stopped = False
+            force_kill_tunnel()
+            orphans = kill_orphan_tunnel_processes()
+            msg = "Tunnel stopped." if stopped else "The tunnel may still be running, see 'mnemostroma tunnel status'."
+            if orphans:
+                msg += f" Killed {len(orphans)} leftover process(es): {orphans}"
+            self.tray_icon.showMessage(
+                "Tunnel Force Kill", msg, QSystemTrayIcon.MessageIcon.Information, 3000)
+
+        import threading
+        threading.Thread(target=_do, daemon=True).start()
 
     def _init_tray(self):
         """Initialize system tray icon and menu."""

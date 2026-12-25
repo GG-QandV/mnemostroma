@@ -80,8 +80,9 @@ async def ensure_gateway_schema(db: "aiosqlite.Connection") -> None:
             "ALTER TABLE gateway_request_audit ADD COLUMN project_id TEXT"
         )
         await db.commit()
-    except Exception:
-        pass
+    except Exception as e:
+        if "duplicate column" not in str(e):
+            logger.error(f"Gateway audit migration failed: {e}")
 
     try:
         await db.execute(

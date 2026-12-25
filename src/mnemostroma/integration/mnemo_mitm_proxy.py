@@ -38,7 +38,10 @@ _MNEMO_DIR = Path.home() / ".mnemostroma"
 _CA_CERT = _MNEMO_DIR / "mitm-ca-cert.pem"
 _CA_KEY = _MNEMO_DIR / "mitm-ca-key.pem"
 
-_CONNECT_RE = re.compile(rb"^CONNECT\s+([^\s:]+):(\d+)\s+HTTP/1\.\d", re.IGNORECASE)
+# Host part is restricted to hostname/IP characters: allowing "/" or ".."
+# here would let a CONNECT target become a filesystem path downstream
+# (leaf-cert cache file names are derived from this host).
+_CONNECT_RE = re.compile(rb"^CONNECT\s+([A-Za-z0-9._-]+):(\d+)\s+HTTP/1\.\d", re.IGNORECASE)
 
 _READ_CHUNK = 65536
 _MAX_OBSERVE_BUF = 102400  # 100KB — flush accumulated data when buffer exceeds this
@@ -122,12 +125,18 @@ def _parse_connect(first_line: bytes) -> tuple[str, int] | None:
     return m.group(1).decode("ascii"), int(m.group(2))
 
 
-async def _consume_headers(reader: asyncio.StreamReader) -> None:
+async def _consume_headers(reader: asyncio.StreamReader, timeout: float = _UPSTREAM_CONNECT_TIMEOUT) -> None:
     """Drain the CONNECT request's header block (we don't need it)."""
-    while True:
-        line = await reader.readline()
-        if line in (b"\r\n", b"\n", b""):
-            return
+    async def _drain() -> None:
+        while True:
+            line = await reader.readline()
+            if line in (b"\r\n", b"\n", b""):
+                return
+
+    if timeout and timeout > 0:
+        await asyncio.wait_for(_drain(), timeout=timeout)
+    else:
+        await _drain()
 
 
 async def _get_host_lock(host: str) -> asyncio.Lock:
@@ -269,9 +278,9 @@ async def _close_quietly(writer: asyncio.StreamWriter | None) -> None:
         writer.close()
         # Add timeout and catch ALL exceptions to prevent task destruction warnings
         await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
-    except Exception:
-        # Catch all exceptions including CancelledError, TimeoutError, etc.
-        pass
+    except (OSError, RuntimeError) as e:
+        # TimeoutError is an OSError subclass; CancelledError (BaseException) still propagates.
+        logger.debug("error closing writer: %s", e)
 
 
 async def handle_connect_mitm(
@@ -320,10 +329,10 @@ async def handle_connect_mitm(
         await _close_quietly(writer)
         return
 
+    client_reader = asyncio.StreamReader()
+    client_protocol = asyncio.StreamReaderProtocol(client_reader)
+    client_transport = None
     try:
-        client_reader = asyncio.StreamReader()
-        client_protocol = asyncio.StreamReaderProtocol(client_reader)
-        client_transport = None
         client_transport = await loop.start_tls(
             raw_transport, client_protocol, server_ctx, server_side=True
         )
@@ -332,17 +341,25 @@ async def handle_connect_mitm(
         logger.warning("client TLS handshake failed for %s: %s", host, exc)
         _metrics["tls_errors"] += 1
         await _close_quietly(writer)
-        # Ensure the raw transport is closed if start_tls created a transport that failed
-        try:
-            raw_transport.close()
-        except Exception:
-            pass
-        # Also close client_transport if it was created
-        try:
-            if client_transport is not None:
-                client_transport.close()
-        except Exception:
-            pass
+        # start_tls may have installed the upgraded (SSL) transport on the
+        # protocol/reader before failing, in which case it is never returned
+        # to us: client_transport stays None and guarding on it closes
+        # nothing. Close every transport we can reach instead.
+        candidates = [
+            client_transport,
+            getattr(client_protocol, "_transport", None),
+            getattr(client_reader, "_transport", None),
+            raw_transport,
+        ]
+        seen: set[int] = set()
+        for transport in candidates:
+            if transport is None or id(transport) in seen:
+                continue
+            seen.add(id(transport))
+            try:
+                transport.close()
+            except (OSError, RuntimeError) as e:
+                logger.debug("error closing transport after TLS failure: %s", e)
         return
 
     upstream_reader: asyncio.StreamReader | None = None

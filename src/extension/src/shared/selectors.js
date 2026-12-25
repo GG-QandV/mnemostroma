@@ -14,7 +14,7 @@ const HARDCODED_SELECTORS = {
   'claude.ai': {
     responseContainer: '.font-claude-response',
     stopButton:        '[aria-label="Stop Response"]',
-    userMessage:       '.\\!font-user-message',
+    userMessage:       '[data-testid="user-message"]',
     regenerateButton:  '[aria-label="Retry"]',
   },
   'chatgpt.com': {

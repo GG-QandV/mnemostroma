@@ -38,9 +38,12 @@ cli = build_cli()
 def test_setup_produces_loadable_extension(tmp_path, monkeypatch):
     monkeypatch.setenv("MNEMO_DIR", str(tmp_path / ".mnemostroma"))
     monkeypatch.setattr("mnemostroma.cli.commands._MNEMO_DIR", tmp_path / ".mnemostroma")
+    monkeypatch.setattr("mnemostroma.cli.commands._LOCAL_BIN_DIR", tmp_path / ".local" / "bin")
     
     with patch("mnemostroma.cli.commands._install_models"), \
          patch("mnemostroma.setup.tls.generate_passthrough_tls", return_value=("cert", "key", "ca")), \
+         patch("mnemostroma.setup.mitm_ca.generate_mitm_ca", return_value=(tmp_path / "mitm-ca-cert.pem", tmp_path / "mitm-ca-key.pem")), \
+         patch("mnemostroma.setup.opencode_wrapper.write_opencode_wrapper"), \
          patch("mnemostroma.cli.commands._cmd_on"), \
          patch("subprocess.Popen"):
         result = runner.invoke(cli, ["setup"])
@@ -54,9 +57,12 @@ def test_setup_produces_loadable_extension(tmp_path, monkeypatch):
 def test_install_extension_after_setup_is_safe(tmp_path, monkeypatch):
     monkeypatch.setenv("MNEMO_DIR", str(tmp_path / ".mnemostroma"))
     monkeypatch.setattr("mnemostroma.cli.commands._MNEMO_DIR", tmp_path / ".mnemostroma")
+    monkeypatch.setattr("mnemostroma.cli.commands._LOCAL_BIN_DIR", tmp_path / ".local" / "bin")
     
     with patch("mnemostroma.cli.commands._install_models"), \
          patch("mnemostroma.setup.tls.generate_passthrough_tls", return_value=("cert", "key", "ca")), \
+         patch("mnemostroma.setup.mitm_ca.generate_mitm_ca", return_value=(tmp_path / "mitm-ca-cert.pem", tmp_path / "mitm-ca-key.pem")), \
+         patch("mnemostroma.setup.opencode_wrapper.write_opencode_wrapper"), \
          patch("mnemostroma.cli.commands._cmd_on"), \
          patch("subprocess.Popen"):
         runner.invoke(cli, ["setup"])

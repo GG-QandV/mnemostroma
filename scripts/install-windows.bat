@@ -1,7 +1,7 @@
 @echo off
 :: Mnemostroma - Windows Installer Launcher
 :: Double-click this file to install Mnemostroma.
-:: No administrator rights required.
+:: Requires administrator rights to register Windows SCM service.
 
 title Mnemostroma Installer
 color 0A
@@ -10,6 +10,17 @@ echo  ==========================================
 echo    Mnemostroma - Windows Installer
 echo  ==========================================
 echo.
+
+:: Check for admin rights
+net session >nul 2>&1
+if %errorLevel% neq 0 (
+    echo  ERROR: Administrator privileges are required to register the Windows service.
+    echo  Please right-click this file and choose "Run as administrator".
+    echo.
+    pause
+    exit /b 1
+)
+
 echo  Downloading installer, please wait...
 echo.
 

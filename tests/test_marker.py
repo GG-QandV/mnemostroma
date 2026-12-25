@@ -193,7 +193,10 @@ async def test_marker_user_creates_entity():
     assert result.action == MarkerAction.CREATE_ENTITY
     assert result.entity is not None
     assert result.entity.source == SourceType.USER
-    assert result.entity.importance == 0.7
+    # Importance comes from the entity type, not from the source: the USER hardcode
+    # of 0.7 was removed in fbe29d1, and a FACT weighs 0.45.
+    assert result.entity.type == EntityType.FACT
+    assert result.entity.importance == 0.45
 
 
 @pytest.mark.asyncio

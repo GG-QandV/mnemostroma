@@ -66,7 +66,7 @@ export function getStreamEndSignal(selector, cb) {
  * @param {string} [selector]
  * @returns {string}
  */
-export function extractUserMessage(selector = '.\\!font-user-message') {
+export function extractUserMessage(selector = '[data-testid="user-message"]') {
   try {
     const messages = document.querySelectorAll(selector);
     if (messages.length === 0) return '';
@@ -78,12 +78,13 @@ export function extractUserMessage(selector = '.\\!font-user-message') {
 
 /**
  * Возвращает текст последнего ответа LLM.
- * @param {string} selector
+ * @param {string|Element} target selector or response element
  * @returns {string}
  */
-export function extractLlmResponse(selector) {
+export function extractLlmResponse(target) {
+  if (typeof target !== 'string') return (target?.innerText ?? target?.textContent ?? '').trim();
   try {
-    const all = document.querySelectorAll(selector);
+    const all = document.querySelectorAll(target);
     if (all.length === 0) return '';
     return all[all.length - 1].textContent.trim();
   } catch {

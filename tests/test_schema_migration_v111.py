@@ -35,5 +35,25 @@ class TestSchemaMigrationV111(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(row)
             self.assertEqual(row[0], "idx_sessions_type")
 
+    async def test_event_role_migration(self):
+        """Verifies that check_session_schema adds event_role column if missing."""
+        async with aiosqlite.connect(":memory:") as db:
+            await db.execute("""
+            CREATE TABLE sessions (
+                session_id TEXT PRIMARY KEY,
+                brief TEXT
+            )
+            """)
+            await db.commit()
+
+            with self.assertRaises(aiosqlite.OperationalError):
+                await db.execute("SELECT event_role FROM sessions")
+
+            await check_session_schema(db)
+
+            cursor = await db.execute("SELECT event_role FROM sessions")
+            self.assertIsNotNone(cursor)
+
+
 if __name__ == "__main__":
     unittest.main()

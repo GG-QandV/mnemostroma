@@ -10,7 +10,19 @@
 #   powershell -ExecutionPolicy Bypass -File ".\scripts\uninstall-windows.ps1"
 # =============================================================================
 
+param (
+    [switch]$Purge
+)
+
 $ErrorActionPreference = "SilentlyContinue"
+
+# -- Enforce Administrator privileges for SCM service deletion ----------------
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Write-Host "ERROR: Administrator privileges are required to uninstall the Windows SCM service."
+    Write-Host "Please run this uninstaller in a PowerShell window launched as Administrator."
+    exit 1
+}
 
 $mnemoDir     = "$env:USERPROFILE\.mnemostroma"
 $manifestPath = "$mnemoDir\install-manifest.json"
@@ -54,17 +66,50 @@ if (Test-Path $manifestPath) {
 Write-Host ""
 
 
-# -- STEP 1: Stop and remove Task Scheduler tasks -----------------------------
+# -- STEP 1: Stop and remove SCM Service and Task Scheduler tasks ------------
 
-Write-Host "[1/4] Removing Task Scheduler tasks..."
+Write-Host "[1/4] Removing autostart service and tasks..."
 
+# Stop and delete SCM service
+$svc = Get-Service -Name "mnemostroma-service" -ErrorAction SilentlyContinue
+if ($svc) {
+    Write-Host "  Stopping mnemostroma-service SCM service..."
+    Stop-Service -Name "mnemostroma-service" -Force -ErrorAction SilentlyContinue | Out-Null
+    Start-Sleep -Seconds 2
+    & sc.exe delete "mnemostroma-service" | Out-Null
+    Start-Sleep -Seconds 2
+    Write-Host "  OK Removed SCM service: mnemostroma-service"
+}
+
+# Stop and delete scheduled tasks if present
 foreach ($taskName in $tasks) {
     try {
-        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
-        Write-Host "  OK Removed: $taskName"
+        Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
+        Write-Host "  OK Removed task: $taskName"
     } catch {
-        Write-Host "  WARN Could not remove '$taskName' (may not exist): $_"
+        Write-Host "  WARN Could not remove task '$taskName': $_"
+    }
+}
+
+# Clean up ProgramFiles and ProgramData directories
+$installDir = "$env:ProgramFiles\Mnemostroma"
+if (Test-Path $installDir) {
+    try {
+        Remove-Item $installDir -Recurse -Force | Out-Null
+        Write-Host "  OK Cleaned up install directory: $installDir"
+    } catch {
+        Write-Host "  WARN Could not fully remove install directory: $_"
+    }
+}
+
+$programDataDir = "$env:ProgramData\Mnemostroma"
+if (Test-Path $programDataDir) {
+    try {
+        Remove-Item $programDataDir -Recurse -Force | Out-Null
+        Write-Host "  OK Cleaned up ProgramData directory: $programDataDir"
+    } catch {
+        Write-Host "  WARN Could not fully remove ProgramData directory: $_"
     }
 }
 
@@ -113,7 +158,13 @@ Write-Host "  Your memory data is stored in:"
 Write-Host "  $mnemoDir"
 Write-Host ""
 
-$answer = Read-Host "  Delete all Mnemostroma data and memory? [y/N]"
+$answer = "n"
+if ($Purge) {
+    Write-Host "  -Purge flag provided -- deleting data directory automatically."
+    $answer = "y"
+} else {
+    $answer = Read-Host "  Delete all Mnemostroma data and memory? [y/N]"
+}
 
 if ($answer -eq "y" -or $answer -eq "Y") {
     Stop-Transcript

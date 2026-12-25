@@ -1,13 +1,51 @@
-## Unreleased
+## 2.6.8 — 2026-12-25
 
-### Security — update recommended for anyone running the tunnel or the extension adapter
-- **fix(oauth)**: `/authorize` now shows a consent page. A code is issued only after you enter the
-  secret from `~/.mnemostroma/oauth_consent_secret` (created on first use). Reconnect OAuth clients.
-- **fix(http)**: the observe adapter (port 8766), `/mcp-config` and `/tunnel/*` accept only direct
-  local requests; web origins and forwarded requests get 403.
-- **fix(tunnel)**: the connection banner no longer prints the bearer token.
-- After updating, rotate your tokens: stop Mnemostroma, delete `~/.mnemostroma/sse_token` and
-  `~/.mnemostroma/tunnel_token`, start it again and update your clients.
+Security and reliability release. Updating is recommended for everyone, and strongly for anyone
+who runs the tunnel. Version 2.6.7 was not published.
+
+### Security
+- **fix(oauth)**: `/authorize` shows a consent page; a code is issued only after you enter the
+  secret from `~/.mnemostroma/oauth_consent_secret` (created on first use).
+- **fix(oauth)**: request and response bodies are never logged. Earlier versions could write
+  tokens and memory content to `~/.mnemostroma/adapter.log`: delete that file and rotate tokens.
+- **fix(oauth)**: strangers can no longer lock the owner out or evict a pending approval.
+- **fix(integration)**: links carry a key derived from the token. The token itself is accepted in
+  a URL only for direct local calls.
+- **fix(integration)**: the SSE and HTTP adapters check the `Host` header (DNS rebinding), listen
+  on 127.0.0.1 unless told otherwise, and allow any origin only for discovery and registration.
+- **fix(http)**: the observe adapter (8766), `/mcp-config` and `/tunnel/*` accept only direct local
+  requests. Health endpoints without a token say only whether the service is alive.
+- **fix(memory)**: API keys, tokens and passwords are masked before text is stored or logged.
+  `python -m mnemostroma.tools.mask_history` does the same for older records.
+- **fix(core)**: stop, restart and cleanup match the exact process and home directory and never
+  kill editors, agents or tunnels of other programs.
+
+### Added
+- **feat(memory)**: search by words (SQLite FTS5) next to the vector search, over the whole memory
+  and not only the sessions in RAM. In our measurement on a real memory, a query of four words
+  finds the right session in the top 5 in 75 of 90 cases, before it was 19.
+- **feat(oauth)**: approvals survive a restart, refresh tokens rotate.
+- **feat(cli)**: `mnemostroma tunnel restart` and `tunnel start --subdomain NAME`.
+- **feat(tools)**: `python -m mnemostroma.tools.reembed` rebuilds vectors after a model change.
+
+### Fixed
+- **fix(storage)**: late writes are saved on shutdown; counters, corrected values and memory of
+  another embedding model are no longer lost; very old databases open again.
+- **fix(cli)**: a second `run` no longer kills the working daemon; a failed start exits with an
+  error, so systemd restarts it; `--help` never runs a command; `config set` refuses a config the
+  daemon cannot load.
+- **fix(tunnel)**: one tunnel per user, `stop` really stops it, a dead tunnel is shown as dead.
+- **fix(extension)**: captures wait in a queue until the daemon confirms them, your own prompt is
+  stored together with the answer, regenerated answers are captured. The `tabs` permission is gone.
+- **fix(proxy)**: no lost requests after a daemon restart; oversized and broken requests are
+  answered properly.
+- **fix(watchdog)**: healthy daemon and proxy are no longer killed.
+- **fix(dreamer)**: the automatic session summary no longer fails in the published build.
+- **fix(scripts)**: `update.sh` backs up both databases first, stops on the first error and never
+  opens the tunnel by itself.
+
+### Tests
+- Python: 3019 passed, 29 skipped. Extension: 322 passed.
 
 ## 2.6.6 — 2026-12-02
 

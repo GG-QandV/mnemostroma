@@ -14,27 +14,46 @@ $ErrorActionPreference = "Stop"
 
 $userProfile = $env:USERPROFILE
 $mnemoDir = "${userProfile}\.mnemostroma"
-$venvScript = "${mnemoDir}\venv\Scripts\python.exe"
+$venvDir  = "${mnemoDir}\venv"
+$venvScript = "${venvDir}\Scripts\python.exe"
 
-Write-Host "Installing Mnemostroma daemon on Windows..."
+Write-Host "Installing Mnemostroma on Windows..."
 Write-Host "  Profile: $userProfile"
 Write-Host "  Mnemostroma dir: $mnemoDir"
 
+# 1. Ensure ~/.mnemostroma exists
 if (-Not (Test-Path $mnemoDir)) {
     New-Item -ItemType Directory -Force -Path $mnemoDir | Out-Null
 }
 
-# 1. Check Python and Create VENV
+# 2. Verify Python 3.12+
+$pythonBin = $null
+foreach ($candidate in @("python3.12", "python3.13", "python3", "python")) {
+    $p = Get-Command $candidate -ErrorAction SilentlyContinue
+    if ($p) {
+        $ver = & $p.Source -c "import sys; print(sys.version_info >= (3,12))" 2>$null
+        if ($ver -eq "True") { $pythonBin = $p.Source; break }
+    }
+}
+if (-not $pythonBin) {
+    Write-Error "Python 3.12+ is required. Download from https://python.org"
+    exit 1
+}
+Write-Host "  ✓ Python found: $pythonBin"
+
+# 3. Create venv if missing
 if (-Not (Test-Path $venvScript)) {
     Write-Host "  Creating virtual environment..."
-    $pythonCmd = if (Get-Command "python3" -ErrorAction SilentlyContinue) { "python3" } else { "python" }
-    & $pythonCmd -m venv "${mnemoDir}\venv"
+    & $pythonBin -m venv $venvDir
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Failed to create virtual environment. Ensure Python 3.12+ is installed."
         exit 1
     }
+    Write-Host "  ✓ Venv created: $venvDir"
 }
-Write-Host "  ✓ Python found: $venvScript"
+
+
+
 
 # 2. Install Mnemostroma
 if ($Local) {

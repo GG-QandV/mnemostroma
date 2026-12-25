@@ -29,11 +29,12 @@ async def record_signal(
         new_score = old * 0.9 + (0.5 + weight * 0.1)
     Score is clamped to [0.0, 1.0].
     """
-    if session_id not in ctx.ram_index:
+    sb = ctx.ram_index.get(session_id)
+    if sb is None and ctx.persistence:  # found on disk by search
+        sb = await ctx.persistence.get_session_by_id(session_id)
+    if sb is None:
         return
 
-    sb = ctx.ram_index[session_id]
-    
     # Read from central config
     config = ctx.config.feedback
     alpha = config.ema_alpha
@@ -49,7 +50,11 @@ async def record_signal(
 
     # Increment use_count for USE / REVISIT signals
     if signal in ("USE", "DEEP_USE", "REVISIT"):
-        sb.use_count = getattr(sb, "use_count", 0) + 1
+        sb.use_count += 1
+        sb.deep_use_count += signal == "DEEP_USE"
+        sb.last_use_ts = int(time.time())
+    if ctx.persistence:
+        ctx.persistence.enqueue_session(sb)
 
 
     logger.debug(

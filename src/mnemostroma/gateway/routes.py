@@ -109,7 +109,7 @@ def _record_request_end(
 
 
 async def _healthz(request: Any) -> JSONResponse:
-    return JSONResponse({"status": "ok", "service": "mnemo-gateway"})
+    return JSONResponse({"status": "ok"})
 
 
 async def _readyz(request: Any) -> JSONResponse:

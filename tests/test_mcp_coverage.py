@@ -12,8 +12,8 @@ EXPECTED_TOOLS = {
     # 🧠 Воспоминание (7)
     "ctx_full", "ctx_anchors", "ctx_precision", "ctx_bridge",
     "content_search", "content_raw", "content_history",
-    # 🔍 Навигация (4)
-    "ctx_semantic", "ctx_get", "ctx_search", "ctx_recent",
+    # 🔍 Навигация (5)
+    "ctx_semantic", "ctx_get", "ctx_search", "ctx_recent", "ctx_help",
 }
 
 # DISABLED (восстановить если архитектура изменится):

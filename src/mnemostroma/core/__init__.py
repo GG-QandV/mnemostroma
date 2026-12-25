@@ -57,10 +57,21 @@ class ModelRegistry:
         # Dev-mode or already correct: ./<path>
         return str(p)
 
+    def _model_def(self, name: str) -> Any:
+        manifest = getattr(self.config, "manifest", None)
+        if manifest is None:
+            raise RuntimeError(
+                f"models manifest is missing (models_manifest.json not found); cannot load '{name}'"
+            )
+        m_def = manifest.active_models.get(name)
+        if m_def is None:
+            raise RuntimeError(f"models manifest has no '{name}' entry; cannot load '{name}'")
+        return m_def
+
     @property
     def embedder(self) -> Any:
         """Session embedder — routed through pool."""
-        m_def = self.config.manifest.active_models["session_embedder"]
+        m_def = self._model_def("session_embedder")
         m_def = m_def.__class__(
             path=self._resolve_model_path(m_def.path),
             query_prefix=m_def.query_prefix,
@@ -81,7 +92,7 @@ class ModelRegistry:
         If manifest points to same model as session_embedder,
         pool returns the same engine instance (zero extra memory).
         """
-        m_def = self.config.manifest.active_models["content_embedder"]
+        m_def = self._model_def("content_embedder")
         m_def = m_def.__class__(
             path=self._resolve_model_path(m_def.path),
             query_prefix=m_def.query_prefix,
@@ -100,9 +111,11 @@ class ModelRegistry:
         """Lazy load GLiNER."""
         if self._ner is None:
             from ..models.ner_observer import GLiNERObserver
-            m_def = self.config.manifest.active_models["ner"]
+            m_def = self._model_def("ner")
+            if not m_def.tokenizer_path:
+                raise RuntimeError("models manifest entry 'ner' has no tokenizer_path")
             path = self._resolve_model_path(m_def.path)
-            tok_path = self._resolve_model_path(m_def.tokenizer_path) if m_def.tokenizer_path else None
+            tok_path = self._resolve_model_path(m_def.tokenizer_path)
             self._ner = GLiNERObserver(
                 path,
                 tok_path,
@@ -118,9 +131,11 @@ class ModelRegistry:
         """Lazy load Reranker."""
         if self._reranker is None:
             from ..models.reranker import TinyBERTReranker
-            m_def = self.config.manifest.active_models["reranker"]
+            m_def = self._model_def("reranker")
+            if not m_def.tokenizer_path:
+                raise RuntimeError("models manifest entry 'reranker' has no tokenizer_path")
             path = self._resolve_model_path(m_def.path)
-            tok_path = self._resolve_model_path(m_def.tokenizer_path) if m_def.tokenizer_path else None
+            tok_path = self._resolve_model_path(m_def.tokenizer_path)
             self._reranker = TinyBERTReranker(path, tok_path)
         return self._reranker
 

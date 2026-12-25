@@ -403,7 +403,9 @@ class TestAuthSelectorUnit:
     def test_bearer_via_query_param(self):
         from mnemostroma.integration.mcp_oauth_adapter import AuthSelector, AuthMode
         selector = AuthSelector([AuthMode.BEARER])
-        request = self._make_request(query_params={"token": TOKEN_VALUE})
+        request = self._make_request(
+            headers={"host": "127.0.0.1"}, query_params={"token": TOKEN_VALUE}
+        )
         assert selector._check(request) is True
 
     def test_api_key_mode_absent_rejected(self):
@@ -416,7 +418,9 @@ class TestAuthSelectorUnit:
     def test_api_key_mode_valid_query_passes(self):
         from mnemostroma.integration.mcp_oauth_adapter import AuthMode, AuthSelector
         selector = AuthSelector([AuthMode.API_KEY])
-        request = self._make_request(query_params={"api_key": TOKEN_VALUE})
+        request = self._make_request(
+            headers={"host": "127.0.0.1"}, query_params={"api_key": TOKEN_VALUE}
+        )
         assert selector._check(request) is True
 
     def test_api_key_mode_valid_header_passes(self):
@@ -483,7 +487,7 @@ class TestServiceRoutes:
         assert response.status_code == 200
 
     def test_mcp_config_is_local_only(self, client, tmp_path, monkeypatch):
-        """GET /mcp-config → только прямой локальный запрос."""
+        """GET /mcp-config → direct local requests only."""
         monkeypatch.setattr(
             "mnemostroma.integration.mcp_oauth_adapter._MNEMO_DIR", tmp_path
         )

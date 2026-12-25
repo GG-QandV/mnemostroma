@@ -17,7 +17,7 @@ from typing import Any, AsyncIterator
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from mnemostroma.gateway.memory_injector import MemoryInjector, wrap_memory_context
+from mnemostroma.gateway.memory_injector import RequestMemoryInjector, wrap_memory_context
 from mnemostroma.gateway.models import GatewayProfile, GatewayRequest, MemoryPolicy, UpstreamTarget
 from mnemostroma.gateway.observer_bridge import ObserverBridge
 from mnemostroma.gateway.outbox import GatewayOutbox
@@ -52,7 +52,7 @@ class OpenAICompatibleFacade:
         profile: GatewayProfile,
         upstream: UpstreamTarget,
         memory_policy: MemoryPolicy,
-        memory_injector: MemoryInjector,
+        memory_injector: RequestMemoryInjector,
         upstream_router: UpstreamRouter,
         observer_bridge: ObserverBridge,
         outbox: GatewayOutbox,
@@ -95,7 +95,7 @@ class OpenAICompatibleFacade:
         )
 
         user_text = _extract_last_user_text_for_observe(request)
-        await self._observer.record_user_received(request, user_text)
+        await self._observer.record_user_received(request, user_text[: self._capture_max_chars])
 
         memory_text: str | None = None
         already_injected = self._injector.has_injection_marker(headers)
@@ -230,6 +230,7 @@ class OpenAICompatibleFacade:
                 payload = _json.loads(data)
                 delta = payload.get("choices", [{}])[0].get("delta", {})
                 fragment += delta.get("content", "") or ""
-            except Exception:
+            except (ValueError, TypeError, AttributeError, IndexError, KeyError) as e:
+                logger.debug("skipping malformed SSE data line: %s", e)
                 continue
         return fragment

@@ -144,8 +144,14 @@ from starlette.testclient import TestClient
 @pytest.fixture()
 def tmp_mnemo(tmp_path, monkeypatch):
     """Изолированная ~/.mnemostroma в tmp_path."""
+    from mnemostroma.integration.tunnel import state
     mnemo = tmp_path / ".mnemostroma"
     mnemo.mkdir()
+    # Изолируем и canonical store: иначе fallback читает реальный
+    # ~/.mnemostroma/tunnel_urls и тесты видят боевой URL.
+    (mnemo / "tunnel_urls").mkdir()
+    monkeypatch.setattr(state, "_URLS_DIR", mnemo / "tunnel_urls")
+    monkeypatch.setattr(state, "tunnel_unit_active", lambda: False)
     return mnemo
 
 
@@ -165,6 +171,7 @@ class TestTunnelState:
         pid_file = tmp_mnemo / "cloudflared.pid"
         pid_file.write_text(str(os.getpid()), encoding="utf-8")
         monkeypatch.setattr(state, "_PID_FILE", pid_file)
+        monkeypatch.setattr(state, "_state_pid_alive", lambda pid: True)  # as if our tunnel
 
         assert state.get_tunnel_url() == "https://mnemo-abc123.serveo.net"
 
@@ -185,22 +192,30 @@ class TestTunnelState:
         assert state.get_tunnel_url() is None
 
     def test_get_url_os_error_returns_none(self, tmp_mnemo, monkeypatch):
-        """OSError при чтении → None (без исключения наружу)."""
+        """OSError при чтении → None (без исключения наружу).
+
+        Отказ чтения имитируется подменой read_text, а не chmod 0o000:
+        под root права файла не мешают чтению и тест проходил бы вхолостую.
+        """
         from mnemostroma.integration.tunnel import state
         url_file = tmp_mnemo / "tunnel_url"
         url_file.write_text("https://mnemo-abc.serveo.net", encoding="utf-8")
-        url_file.chmod(0o000)
         monkeypatch.setattr(state, "_URL_FILE", url_file)
 
         pid_file = tmp_mnemo / "cloudflared.pid"
         pid_file.write_text(str(os.getpid()), encoding="utf-8")
         monkeypatch.setattr(state, "_PID_FILE", pid_file)
 
-        try:
-            result = state.get_tunnel_url()
-            assert result is None
-        finally:
-            url_file.chmod(0o644)
+        real_read_text = Path.read_text
+
+        def deny(self, *args, **kwargs):
+            if self == url_file:
+                raise OSError(13, "Permission denied")
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", deny)
+
+        assert state.get_tunnel_url() is None
 
     def test_get_token_delegates_to_token_module(self, monkeypatch):
         """get_tunnel_token() возвращает результат из tunnel.token.get_tunnel_token."""
@@ -620,3 +635,24 @@ class TestTrayTunnelMenu:
         assert len(copied_urls) == 2, f"Ожидалось 2 URL, получено: {copied_urls}"
         assert "https://mnemo-abc.serveo.net/mcp" in copied_urls
         assert "https://mnemo-abc.serveo.net/mcp/grok" in copied_urls
+
+    def test_populate_stale_with_url_shows_provider_urls(self, monkeypatch):
+        """STALE + url (туннель работает, pid не отслежен) → провайдерские URL видны."""
+        import mnemostroma.tools.tray_pyqt as tray_mod
+        from mnemostroma.integration.tunnel.state import TunnelState, TunnelSnapshot
+        routes = {"/mcp": {"auth": ["none"], "client": "perplexity"}}
+        stub = self._make_stub(
+            monkeypatch,
+            url="https://mem.example.com",
+            token=None,
+            routes=routes,
+        )
+        monkeypatch.setattr(
+            tray_mod,
+            "read_snapshot",
+            lambda: TunnelSnapshot(TunnelState.STALE, "https://mem.example.com", None),
+        )
+        tray_mod.DaemonTrayApp._populate_tunnel_submenu(stub)
+
+        labels = [a.text() for a in stub._tunnel_submenu.actions()]
+        assert any("mem.example.com" in l for l in labels), f"URL не найден в STALE: {labels}"

@@ -47,14 +47,15 @@ async def test_proxy_inject_with_data(mock_ctx):
     # Mock RAM index with decisions and principles
     mock_sb_1 = MagicMock()
     mock_sb_1.session_id = "s1"
-    mock_sb_1.brief = "Keep tokens secure"
+    # >= 20 символов: короткие briefs отсекает is_quality_brief (ddf3d8e)
+    mock_sb_1.brief = "Keep tokens secure in the backend"
     mock_sb_1.importance = "principle"
     mock_sb_1.conflict_flag = False
     mock_sb_1.created_at = time.time() - 100
     
     mock_sb_2 = MagicMock()
     mock_sb_2.session_id = "s2"
-    mock_sb_2.brief = "Use PostgreSQL"
+    mock_sb_2.brief = "Use PostgreSQL as the primary database"
     mock_sb_2.importance = "critical"
     mock_sb_2.conflict_flag = True
     mock_sb_2.created_at = time.time()
@@ -80,13 +81,13 @@ async def test_proxy_inject_with_data(mock_ctx):
         
         # Check XML tags are present
         assert "<decisions>" in block.context
-        assert "- Use PostgreSQL" in block.context
+        assert "- Use PostgreSQL as the primary database" in block.context
         
         assert "<principles>" in block.context
-        assert "- Keep tokens secure" in block.context
+        assert "- Keep tokens secure in the backend" in block.context
         
         assert "<conflicts>" in block.context
-        assert "- Use PostgreSQL" in block.context
+        assert "- Use PostgreSQL as the primary database" in block.context
         
         assert "<deadlines>" in block.context
         assert "Release v1" in block.context

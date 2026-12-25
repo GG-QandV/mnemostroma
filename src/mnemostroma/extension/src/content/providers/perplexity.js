@@ -2,8 +2,7 @@ import { makeParser, parseJsonSafe } from './base.js';
 
 export default makeParser('perplexity', '1.0.0', {
   allowlist: {
-    hostname: 'www.perplexity.ai',
-    pathPrefix: '/socket.io/',
+    hostnames: ['www.perplexity.ai', 'perplexity.ai'],
     methods: ['POST', 'GET'],
   },
   matchRequest(meta) {

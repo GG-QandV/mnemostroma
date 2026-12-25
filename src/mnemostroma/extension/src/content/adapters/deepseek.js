@@ -83,18 +83,25 @@ export function extractUserMessage(selector = '.fbb737a4') {
 
 /**
  * Удаляет thinking блоки DeepSeek R1 перед извлечением текста.
- * @param {string} selector
+ * @param {string|Element} target selector or response element
  * @returns {string}
  */
-export function extractLlmResponse(selector) {
+export function extractLlmResponse(target) {
+  const thinking = '[class*="think"], [class*="reasoning"], details';
   try {
-    const all = document.querySelectorAll(selector);
-    if (all.length === 0) return '';
-    const clone = all[all.length - 1].cloneNode(true);
-    clone.querySelectorAll(
-      '[class*="think"], [class*="reasoning"], details'
-    ).forEach(el => el.remove());
-    return clone.textContent.trim();
+    let source = target;
+    if (typeof target === 'string') {
+      const all = document.querySelectorAll(target);
+      source = all[all.length - 1];
+    }
+    if (!source) return '';
+    // innerText keeps line breaks, but a detached clone has no layout to derive them from
+    if (source !== target || source.querySelector(thinking)) {
+      const clone = source.cloneNode(true);
+      clone.querySelectorAll(thinking).forEach(el => el.remove());
+      return clone.textContent.trim();
+    }
+    return (source.innerText ?? source.textContent).trim();
   } catch {
     return '';
   }

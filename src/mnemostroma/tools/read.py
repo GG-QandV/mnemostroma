@@ -6,6 +6,7 @@ from typing import Any
 from ..core import SystemContext
 from ..feedback.implicit import signal_use
 from ..memory.search import semantic_search
+from ..memory.session_index import age_signal
 from .admin import ctx_bridge as _ctx_bridge
 from .response_builder import build_search_response
 from .time_utils import enrich_with_time, parse_exact_time_with_mask
@@ -97,6 +98,9 @@ def _is_farewell(text: str) -> bool:
     if len(text) < 4:
         return False
     return any(p.search(text) for p in FAREWELL_PATTERNS)
+
+_TAG_SCAN_LIMIT = 500  # rows read from disk per tag search, before the age filter
+
 
 async def ctx_get(session_id: str, ctx: SystemContext) -> Any | None:
     """Retrieve session from RAM or lazy load via session_repo."""
@@ -251,14 +255,24 @@ async def ctx_search(
             "Provide tags=[] together with exact_time for time-only search."
         )
 
+    now = time.time()
     tag_set = set(tags)
     results = [
         sb for sb in ctx.ram_index.values()
         if tag_set.issubset(set(sb.tags))
         and (importance is None or sb.importance == importance)
-        and (age is None or getattr(sb, 'age_signal', None) == age)
+        and (age is None or age_signal(sb.created_at, now) == age)
     ]
     results.sort(key=lambda x: x.score, reverse=True)
+    if len(results) < limit and ctx.persistence:
+        # RAM holds a small part of the memory; the rest comes from disk, newest first.
+        known = {sb.session_id for sb in results}
+        stored = await ctx.persistence.list_sessions_by_tags(tags, _TAG_SCAN_LIMIT, importance)
+        results += [
+            sb for sb in stored
+            if sb.session_id not in known
+            and (age is None or age_signal(sb.created_at, now) == age)
+        ]
     return results[:limit]
 
 

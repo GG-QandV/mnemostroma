@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ..memory.hnsw import ram_neighbours
+
 if TYPE_CHECKING:
     from ..core import SystemContext
 
@@ -75,7 +77,7 @@ def _chain_depth(sid: str, ctx: "SystemContext", visited: set | None = None) -> 
 
 
 def detect_continuation(
-    current_embedding: np.ndarray,
+    current_embedding: np.ndarray | None,
     current_tags: list[str],
     ctx: "SystemContext",
     max_lookback: int = 10,
@@ -120,6 +122,10 @@ def detect_continuation(
         "candidates_count": 0,
     }
 
+    # No embedding (e.g. embedder unavailable): persist as a new entity, do not crash.
+    if current_embedding is None:
+        return null_result
+
     if not ctx.session_index or ctx.session_index.get_current_count() == 0:
         return null_result
 
@@ -127,7 +133,7 @@ def detect_continuation(
     k = min(max_lookback, ctx.session_index.get_current_count())
 
     try:
-        labels, distances = ctx.session_index.knn_query(vec_f32, k=k)
+        labels, distances = ram_neighbours(ctx, vec_f32, k)
     except Exception as e:
         logger.error(f"continuation_detector: HNSW query failed: {e}")
         return null_result

@@ -139,16 +139,16 @@ export function extractUserMessage(selector = '[contenteditable="true"]') {
 }
 
 /**
- * @param {string} selector
+ * @param {string|Element} target selector or response element
  * @returns {string}
  */
-export function extractLlmResponse(selector) {
+export function extractLlmResponse(target) {
+  if (typeof target !== 'string') return (target?.innerText ?? target?.textContent ?? '').trim();
   try {
-    const all = document.querySelectorAll(selector);
+    const all = document.querySelectorAll(target);
     if (all.length === 0) return '';
-    const lastText = all[all.length - 1].textContent.trim();
-    return lastText;
-  } catch (err) {
+    return all[all.length - 1].textContent.trim();
+  } catch {
     return '';
   }
 }

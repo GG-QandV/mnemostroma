@@ -2,8 +2,7 @@ import { makeParser, parseJsonSafe } from './base.js';
 
 export default makeParser('grok', '1.0.0', {
   allowlist: {
-    hostname: 'grok.com',
-    pathPrefix: '/api/',
+    hostnames: ['grok.com', 'x.com', 'grok.x.com', 'api.x.com'],
     methods: ['POST'],
   },
   matchRequest(meta) {

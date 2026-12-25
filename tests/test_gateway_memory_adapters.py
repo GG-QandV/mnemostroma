@@ -11,7 +11,7 @@ from starlette.testclient import TestClient
 
 from mnemostroma.gateway.config import GatewayConfig
 from mnemostroma.gateway.errors import MemoryUnavailable
-from mnemostroma.gateway.memory_injector import MemoryInjector
+from mnemostroma.gateway.memory_injector import TextMemoryInjector
 from mnemostroma.gateway.observer import CompletionObserver
 from mnemostroma.integration.gateway_memory import (
     ConductorProxyCompletionObserver,
@@ -61,8 +61,9 @@ class TestMemoryInjectorAdapter:
     @pytest.mark.asyncio
     async def test_injector_adapter_satisfies_injector_protocol(self):
         adapter = ConductorProxyMemoryInjector(FakeProxy())
-        # Structural subtyping: should be assignable to MemoryInjector
-        _: MemoryInjector = adapter
+        # Structural subtyping: str->str adapter satisfies the executor port,
+        # not the GatewayRequest port (old annotation asserted the wrong port).
+        _: TextMemoryInjector = adapter
 
     @pytest.mark.asyncio
     async def test_injector_adapter_returns_only_memory_xml_text(self):

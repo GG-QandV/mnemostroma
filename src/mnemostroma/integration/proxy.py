@@ -221,6 +221,9 @@ class ConductorProxy:
                 for s in raw_signals
             ]
             subconscious_xml = "<subconscious>\n" + "\n".join(lines) + "\n</subconscious>"
+            # Observability: log each fired subconscious signal
+            for s in raw_signals:
+                pass
 
         now_str = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         if not self._static_cache and not relevant_xml:

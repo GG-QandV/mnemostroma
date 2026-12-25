@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ...memory.session_index import SessionBrief
+from ...core.tasks import spawn
+from ...memory.session_index import SessionBrief, embedding_model_key
 from ...subconscious.anchor import Anchor
 from ...subconscious.anchor_index import AnchorIndex
 from ...subconscious.precision_guard import _derive_context_tag, precision_extract
@@ -56,12 +57,28 @@ def _index_chunk_vectors(ctx, session_id: str, chunk_vectors: list) -> None:
     collapse into a single result — the second level makes the session findable by its
     parts without changing what a hit means.
     """
-    if not ctx.session_index or not chunk_vectors:
+    if not ctx.session_index:
+        return
+    stale = ctx.sid_to_chunk_labels.pop(session_id, [])
+    if stale:  # chunks of the previous message of this session
+        ctx.session_index.remove_items(stale)
+        for label in stale:
+            ctx.id_to_sid.pop(label, None)
+    if not chunk_vectors:
         return
     labels = [ctx.allocate_chunk_label(session_id) for _ in chunk_vectors]
     ctx.session_index.add_items(
         [np.asarray(v, dtype=np.float32).flatten() for v in chunk_vectors], labels
     )
+
+
+async def _known_session(ctx, session_id: str) -> SessionBrief | None:
+    """The stored state of this session: from RAM, or from disk if it was evicted."""
+    if session_id in ctx.ram_index:
+        return ctx.ram_index[session_id]
+    if session_id in ctx.sid_to_id and ctx.persistence:
+        return await ctx.persistence.get_session_by_id(session_id)
+    return None
 
 
 class PersistStep:
@@ -96,10 +113,17 @@ class PersistStep:
             deadline_ts=pctx.metadata.get("deadline_ts"),
             bare_entity=is_bare,
             embedding=embedding_f32,
-            embedding_model_version="multilingual-e5-small",
+            embedding_model_version=embedding_model_key(ctx.config),
             content_full=pctx.event.text or None,
             event_role=getattr(pctx.event, "role", None),
         )
+        # A new message of a known session must not reset its usage history.
+        previous = await _known_session(ctx, session_id)
+        if previous is not None:
+            pctx.sb.use_count = previous.use_count
+            pctx.sb.deep_use_count = previous.deep_use_count
+            pctx.sb.last_use_ts = previous.last_use_ts
+            pctx.sb.implicit_score = previous.implicit_score
         # Второй уровень индекса. На брифе они нужны потому, что перестроение
         # индекса после вытеснения синхронно и до диска не дотянется.
         pctx.sb.chunk_vectors = list(pctx.metadata.get("chunk_vectors_f32") or [])
@@ -262,7 +286,8 @@ class PersistStep:
 
         if ctx.persistence is not None:
             await ctx.persistence.save_anchor(pctx.anchor)
-            if pctx.sb.chunk_vectors:
+            # Also when there are none now: the chunks of the previous message must go.
+            if pctx.sb.chunk_vectors or previous is not None:
                 # Сессия попадёт в SQLite через очередь записи, а её чанковые
                 # векторы живут отдельной таблицей — без этого они существовали бы
                 # только до перезапуска демона.
@@ -270,7 +295,7 @@ class PersistStep:
                     await ctx.persistence.save_chunk_vectors(
                         session_id,
                         pctx.sb.chunk_vectors,
-                        dim=len(pctx.sb.chunk_vectors[0]),
+                        dim=len(pctx.sb.chunk_vectors[0]) if pctx.sb.chunk_vectors else 0,
                     )
                 except Exception as e:
                     logger.error(f"chunk vectors not persisted for {session_id}: {e}")
@@ -375,17 +400,18 @@ class PersistStep:
         if ctx.config.experience.process_vec_enabled:
             if session_id not in ctx.step_counters:
                 if len(ctx.step_logs) >= ctx.config.experience.step_log_sessions_cap:
-                    # Use last known ts from last flushed entry; fall back to 0 only if truly empty
-                    oldest_sid = min(ctx.step_logs.keys(), key=lambda k: ctx.step_logs[k][-1]["ts"] if ctx.step_logs[k] else ctx.step_counters.get(k, 0))
-                    if oldest_sid in ctx.step_logs and ctx.persistence and ctx.step_logs[oldest_sid]:
-                        asyncio.create_task(ctx.persistence.insert_session_steps(list(ctx.step_logs[oldest_sid])))
+                    # Active sessions are moved to the end below, so the first is the oldest.
+                    oldest_sid = next(iter(ctx.step_logs))
+                    if ctx.persistence and ctx.step_logs[oldest_sid]:
+                        spawn(ctx.persistence.insert_session_steps(list(ctx.step_logs[oldest_sid])))
                     ctx.step_logs.pop(oldest_sid, None)
                     ctx.step_counters.pop(oldest_sid, None)
                 ctx.step_counters[session_id] = 1
                 ctx.step_logs[session_id] = []
             else:
                 ctx.step_counters[session_id] += 1
-            
+                ctx.step_logs[session_id] = ctx.step_logs.pop(session_id, [])
+
             idx = ctx.step_counters[session_id]
             if len(ctx.step_logs[session_id]) < 500:
                 ctx.step_logs[session_id].append({
@@ -400,7 +426,7 @@ class PersistStep:
                 flush_n = ctx.config.experience.process_vec_step_flush_every_n
                 if idx % flush_n == 0:
                     if ctx.persistence and ctx.step_logs[session_id]:
-                        asyncio.create_task(ctx.persistence.insert_session_steps(list(ctx.step_logs[session_id])))
+                        spawn(ctx.persistence.insert_session_steps(list(ctx.step_logs[session_id])))
                     ctx.step_logs[session_id].clear()
             else:
                 # cap 500 reached — warn once (first time len == 500), then silently stop

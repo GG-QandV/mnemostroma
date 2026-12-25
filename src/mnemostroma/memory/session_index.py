@@ -1,7 +1,30 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
+
+DEFAULT_EMBEDDING_MODEL = "multilingual-e5-small"
+
+
+def embedding_model_key(config: Any) -> str:
+    """Name of the active session embedder; stored with every vector it makes."""
+    manifest = getattr(config, "manifest", None)
+    models = getattr(manifest, "active_models", None)
+    definition = models.get("session_embedder") if isinstance(models, dict) else None
+    return getattr(definition, "model_key", None) or DEFAULT_EMBEDDING_MODEL
+
+
+def age_signal(created_at: float, now: float) -> str:
+    """fresh / actual / stale / archive by age in days."""
+    age_days = (now - created_at) / 86400
+    if age_days > 90:
+        return "archive"
+    if age_days > 30:
+        return "stale"
+    if age_days > 7:
+        return "actual"
+    return "fresh"
 
 
 @dataclass
@@ -56,11 +79,15 @@ class SessionBrief:
     deadline_ts: int | None = None
     urgency_expired: bool = False
     bare_entity: bool = False
-    embedding_model_version: str = "multilingual-e5-small"
+    embedding_model_version: str = DEFAULT_EMBEDDING_MODEL
     
     layer: str = "RAM_HOT"
     embedding: np.ndarray | None = None
     implicit_score: float = 0.5
+    # Usage history (feedback signals); persisted, so eviction and restarts keep it.
+    use_count: int = 0
+    deep_use_count: int = 0
+    last_use_ts: int | None = None
     # Emotion intensity linked to this session (0.0 = no emotion; used in eviction v2)
     intensity: float = 0.0
 

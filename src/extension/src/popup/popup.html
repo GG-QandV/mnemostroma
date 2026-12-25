@@ -192,6 +192,7 @@
     .chat-hint { font-size: 10px; color: #475569; }
 
     .copy-hint { font-size: 11px; color: #22c55e; margin-top: 4px; text-align: center; }
+    .tunnel-error { font-size: 11px; color: #fca5a5; padding: 4px 8px; background: rgba(220,38,38,0.15); border-radius: 4px; margin-top: 4px; }
 
     .spinner {
       width: 14px; height: 14px;
@@ -294,6 +295,7 @@
   <div class="section">
     <div class="section-label">Sites</div>
     <div id="sites-list"></div>
+    <div id="queue-status" class="tunnel-hint" aria-live="polite"></div>
   </div>
 
   <!-- Tunnel -->
@@ -315,11 +317,15 @@
     <div id="tunnel-running" class="hidden">
       <div class="tunnel-url-row">
         <span id="tunnel-url-display" class="tunnel-url-text" title=""></span>
+        <button id="btn-copy-tunnel-url" class="btn-small" title="Copy tunnel URL">📋</button>
         <button id="btn-stop-tunnel" class="btn-small btn-danger" title="Stop tunnel">⏹</button>
       </div>
       <div id="tunnel-chats-container"></div>
       <div id="copy-hint" class="copy-hint hidden" role="status" aria-live="polite"></div>
     </div>
+
+    <!-- Error banner (hidden by default) -->
+    <div id="tunnel-error" class="tunnel-error hidden" role="alert" aria-live="assertive"></div>
   </div>
 
   <!-- Footer -->

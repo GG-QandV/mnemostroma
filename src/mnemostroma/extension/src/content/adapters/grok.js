@@ -110,12 +110,13 @@ export function extractUserMessage(selector = '[data-testid="message-user"], .us
 
 /**
  * Извлекает последний ответ LLM.
- * @param {string} selector
+ * @param {string|Element} target selector or response element
  * @returns {string}
  */
-export function extractLlmResponse(selector) {
+export function extractLlmResponse(target) {
+  if (typeof target !== 'string') return (target?.innerText ?? target?.textContent ?? '').trim();
   try {
-    const all = document.querySelectorAll(selector);
+    const all = document.querySelectorAll(target);
     if (all.length === 0) return '';
     return all[all.length - 1].textContent.trim();
   } catch {

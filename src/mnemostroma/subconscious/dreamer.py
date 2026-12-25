@@ -13,6 +13,8 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from ..core.tasks import spawn
+
 if TYPE_CHECKING:
     from ..core import SystemContext
     from ..subconscious.anchor import Anchor
@@ -102,8 +104,10 @@ class Dreamer:
         idle_sec = self._ctx.config.experience.closure_idle_sec
         now = int(time.time())
         sids_to_remove = []
-        for sid, logs in self._ctx.step_logs.items():
-            last_ts = logs[-1]["ts"] if logs else 0
+        for sid, logs in list(self._ctx.step_logs.items()):
+            # An empty log means "just written to disk", not "idle since forever".
+            written = [] if logs else await self._ctx.persistence.load_session_steps(sid)
+            last_ts = (logs or written)[-1]["ts"] if (logs or written) else 0
             if now - last_ts > idle_sec:
                 if logs:
                     await self._ctx.persistence.insert_session_steps(list(logs))
@@ -222,7 +226,7 @@ class Dreamer:
         )
 
         if self.auto_bridge and self._conductor.is_idle():
-            asyncio.create_task(self.auto_bridge._try_bridge())
+            spawn(self.auto_bridge._try_bridge(), "auto_bridge")
 
         return stats
 
@@ -392,8 +396,6 @@ class AutoBridgeWorker:
 
         # 7. Persist via log_event — asyncio.shield protects from cancellation
         quality = "LOW" if coverage < 0.5 else "OK"
-        await asyncio.shield(
-        )
 
         # 8. Update cooldown
         self._last_bridge[session_id] = now
@@ -420,7 +422,8 @@ class AutoBridgeWorker:
         result = []
         for anchor in self._ctx.anchor_index.all():
             if getattr(anchor, "session_id", None) == session_id:
-                result.append(f"[{anchor.anchor_type}] {anchor.text}")
+                facts = "; ".join(str(f.get("value", "")) for f in anchor.key_facts)
+                result.append(f"[{anchor.anchor_type}] {anchor.brief}" + (f" ({facts})" if facts else ""))
         return result[:20]  # cap at 20 to avoid token overflow
 
     async def _generate_bridge(self, sb: Any, anchors: list[str]) -> str:

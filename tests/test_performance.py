@@ -1,9 +1,22 @@
 import time
+
 import pytest
 import asyncio
 import numpy as np
 from mnemostroma.conductor import Conductor
+from model_paths import MODELS_DIR
 
+EMBEDDER_MODEL = MODELS_DIR / "multilingual-e5-small/onnx/model_int8.onnx"
+
+# Conductor.start() loads the real encoder: without weights it raises inside ORT,
+# and a latency number measured on a missing model would mean nothing anyway.
+needs_models = pytest.mark.skipif(
+    not EMBEDDER_MODEL.exists(),
+    reason="Model files not present — run: mnemostroma install-models",
+)
+
+
+@needs_models
 @pytest.mark.asyncio
 async def test_ctx_semantic_baseline():
     """Baseline performance test for ctx_semantic."""

@@ -6,7 +6,6 @@ import {
   SUPPORTED_SITES,
   HOSTNAME_SHORT,
   STREAM_END_SETTLE_MS,
-  STREAM_END_TIMEOUT_MS,
   SESSION_IDLE_TIMEOUT_MS,
   CAPTURE_SOURCE_DOM,
   CAPTURE_SOURCE_TRANSPORT,
@@ -24,6 +23,9 @@ import { discoverSelector, updateSelectorsTable } from '../shared/discovery.js';
 import { createTransportCapture, installFetchHook } from './transport_capture.js';
 import { shouldEnableDomObserver } from '../shared/capture_mode.js';
 import { getProviderParser } from './providers/index.js';
+import { createArbiter, watchStableText } from '../shared/arbiter.js';
+import { deliver } from '../shared/deliver.js';
+import { formatExchange } from '../shared/payload.js';
 
 // ─── Глобальное состояние ───────────────────────────────────────────────────
 
@@ -47,8 +49,18 @@ let _navEpoch          = 0;
 let _transportCore     = null;
 let _captureMode       = DEFAULT_CAPTURE_MODE;
 let _uninstallFetchHook = null;
-// Dedupe: tracks exchange counters already finalized by transport in transport_first mode.
-const _transportFinalizedKeys = new Set();
+let _regenerateAt       = 0;
+let _cancelWatch        = null;
+
+const REGENERATE_TTL_MS = 120_000;
+
+// Every capture, from any source, goes through this arbiter
+const _arbiter = createArbiter({
+  commit: (exchange) => {
+    _commitExchange(exchange).catch(err => console.warn('[Mnemostroma] capture failed:', err?.name));
+  },
+  isTransportBusy: () => (_transportCore?.activeCount() ?? 0) > 0,
+});
 
 // ─── Мост к service worker ──────────────────────────────────────────────────
 
@@ -102,19 +114,20 @@ function _buildPayload({ userText, llmText, responseEl, isRegenerate }) {
       chatId,
       exchangeId,
       url:         window.location.href,
-      // TODO(restore): Раскомментировать когда бэкенд будет готов раздельно обрабатывать промпт юзера
-      // text:        `user: ${userText ?? ''}\nassistant: ${llmText ?? ''}`,
-      text:        llmText ?? '',
+      text:        formatExchange(userText, llmText),
       timestamp:   new Date().toISOString(),
       isRegenerate,
       capture_source: CAPTURE_SOURCE_DOM,
+      capture_meta: { provider: shortName },
       artifacts:   responseEl ? extractArtifacts(responseEl) : [],
     },
   };
 }
 
-function _buildTransportPayload({ userText, llmText }) {
-  const exchangeId = generateExchangeId(sessionId, exchangeCounter);
+function _buildTransportPayload({ userText, llmText, isRegenerate }) {
+  const exchangeId = isRegenerate
+    ? generateRegenerateId(sessionId, exchangeCounter, retryCounter)
+    : generateExchangeId(sessionId, exchangeCounter);
   return {
     type: 'COLLECT',
     hostname,
@@ -123,12 +136,11 @@ function _buildTransportPayload({ userText, llmText }) {
       chatId,
       exchangeId,
       url: window.location.href,
-      // TODO(restore): Раскомментировать когда бэкенд будет готов раздельно обрабатывать промпт юзера
-      // text: `user: ${userText ?? ''}\nassistant: ${llmText ?? ''}`,
-      text: llmText ?? '',
+      text: formatExchange(userText, llmText),
       timestamp: new Date().toISOString(),
-      isRegenerate: false,
+      isRegenerate,
       capture_source: CAPTURE_SOURCE_TRANSPORT,
+      capture_meta: { provider: shortName },
       artifacts: [],
     },
   };
@@ -160,14 +172,8 @@ function _initTransportCore() {
         _sendMessage({ type: 'TRANSPORT_METRIC', hostname, metric: name });
       }
     },
-    onFinalized: ({ userText, assistantText }) => {
-      const dedupeKey = `${sessionId}:${exchangeCounter}`;
-      _transportFinalizedKeys.add(dedupeKey);
-      exchangeCounter++;
-      const payload = _buildTransportPayload({ userText, llmText: assistantText });
-      _sendMessage(payload);
-      _resetIdleTimer();
-    },
+    onStream: () => _arbiter.transportStreaming(),
+    onFinalized: (exchange) => _arbiter.transport(exchange),
   });
   _transportCore.setNavEpoch(_navEpoch);
 
@@ -223,42 +229,62 @@ async function _initSession() {
   console.info(`[Mnemostroma] session init: ${sessionId}`);
 }
 
-// ─── Наблюдатель конца стрима ────────────────────────────────────────────────
+// ─── Commit exchange ─────────────────────────────────────────────────────────
 
-function _onStreamEnd(responseEl) {
-  const llmText  = adapter?.extractLlmResponse?.(responseEl) || responseEl?.innerText || '';
-  const userText = pendingUserMessage ?? '';
+function _readResponse(el) {
+  return adapter?.extractLlmResponse?.(el) || el?.innerText || '';
+}
+
+function _latestResponse() {
+  if (!containerEl || !responseSelector) return null;
+  const all = containerEl.querySelectorAll(responseSelector);
+  return all.length ? all[all.length - 1] : null;
+}
+
+async function _commitExchange({ source, el, userText, llmText, onResult }) {
+  // The idle timer clears the session; the same tab must keep capturing
+  if (!sessionId) await _initSession();
+
+  const user = userText || pendingUserMessage || adapter?.extractUserMessage?.() || '';
   pendingUserMessage = null;
 
-  if (!llmText.trim()) {
-    console.warn('[Mnemostroma] Stream ended but text is empty, ignoring capture.');
-    return;
+  const isRegenerate = Date.now() - _regenerateAt < REGENERATE_TTL_MS;
+  _regenerateAt = 0;
+  if (isRegenerate) {
+    retryCounter++;
+  } else {
+    exchangeCounter++;
+    retryCounter = 0;
   }
 
-  exchangeCounter++;
-  retryCounter = 0;
-
-  const payload = _buildPayload({ userText, llmText, responseEl, isRegenerate: false });
-  _sendMessage(payload);
+  const payload = source === 'transport'
+    ? _buildTransportPayload({ userText: user, llmText, isRegenerate })
+    : _buildPayload({ userText: user, llmText, responseEl: el, isRegenerate });
   _resetIdleTimer();
+
+  const taken = await deliver(payload);
+  if (!taken) console.warn('[Mnemostroma] capture not accepted by the extension');
+  onResult?.(taken);
+}
+
+// Captures the next response once it stops changing (regenerate, Grok submit)
+function _captureWhenStable() {
+  _cancelWatch?.();
+  _cancelWatch = watchStableText({
+    readText: () => _readResponse(_latestResponse()),
+    isStreaming: () => !!(selectors?.stopButton && document.querySelector(selectors.stopButton)),
+    onStable: () => {
+      const el = _latestResponse();
+      if (el) _arbiter.dom(el, _readResponse);
+    },
+  });
 }
 
 // ─── Regenerate ─────────────────────────────────────────────────────────────
 
-function _onRegenerateCallback(responseEl) {
-  const llmText  = adapter?.extractLlmResponse?.(responseEl) || responseEl?.innerText || '';
-  const userText = pendingUserMessage ?? '';
-
-  if (!llmText.trim()) {
-    console.warn('[Mnemostroma] Regenerate ended but text is empty, ignoring capture.');
-    return;
-  }
-
-  retryCounter++;
-
-  const payload = _buildPayload({ userText, llmText, responseEl, isRegenerate: true });
-  _sendMessage(payload);
-  _resetIdleTimer();
+function _onRegenerateCallback() {
+  _regenerateAt = Date.now();
+  _captureWhenStable();
 }
 
 // ─── MutationObserver ───────────────────────────────────────────────────────
@@ -289,17 +315,8 @@ function _observeContainer() {
 
       clearTimeout(_observeContainer._debounce);
       _observeContainer._debounce = setTimeout(() => {
-        const allRes = containerEl.querySelectorAll(responseSelector);
-        const responseEl = allRes.length ? allRes[allRes.length - 1] : null;
-        if (!responseEl) return;
-
-        // Патч #8: разделитель в guard против дублирования
-        const captureKey = `${sessionId}:${exchangeCounter}`;
-        if (responseEl.dataset.mnemoCaptured === captureKey) return;
-        if (_transportFinalizedKeys.has(captureKey)) return;
-        responseEl.dataset.mnemoCaptured = captureKey;
-
-        _onStreamEnd(responseEl);
+        const responseEl = _latestResponse();
+        if (responseEl) _arbiter.dom(responseEl, _readResponse);
       }, STREAM_END_SETTLE_MS);
     }
   });
@@ -414,38 +431,15 @@ async function init() {
   if (shortName === 'grok' && adapter?.initSubmitListener) {
     adapter.initSubmitListener(() => {
       _savePendingUserMessage();
-      setTimeout(() => {
-        const responseEl = containerEl?.querySelector(responseSelector);
-        if (!responseEl) return;
-        const captureKey = `${sessionId}:${exchangeCounter}`;
-        if (responseEl.dataset.mnemoCaptured === captureKey) return;
-        responseEl.dataset.mnemoCaptured = captureKey;
-        _onStreamEnd(responseEl);
-      }, STREAM_END_TIMEOUT_MS);
+      _captureWhenStable();
     });
   } else if ((shortName === 'gemini' || shortName === 'deepseek') && adapter?.initSubmitListener) {
     adapter.initSubmitListener((responseEl) => {
       _savePendingUserMessage();
-      if (!responseEl) return;
-      const captureKey = `${sessionId}:${exchangeCounter}`;
-      if (responseEl.dataset.mnemoCaptured === captureKey) return;
-      responseEl.dataset.mnemoCaptured = captureKey;
-      _onStreamEnd(responseEl);
+      if (responseEl) _arbiter.dom(responseEl, _readResponse);
     });
   } else if (adapter?.initSubmitListener) {
     adapter.initSubmitListener(_savePendingUserMessage);
-  }
-
-  // User message через keydown для non-Grok сайтов (§9.5)
-  if (selectors?.userMessage && shortName !== 'grok') {
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        const msgEl = document.querySelector(selectors.userMessage);
-        if (msgEl) {
-          pendingUserMessage = msgEl.innerText?.trim() ?? null;
-        }
-      }
-    }, { capture: true });
   }
 
   // DOM observer (disabled only in strict transport_only mode)

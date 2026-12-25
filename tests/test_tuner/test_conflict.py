@@ -2,6 +2,7 @@
 import pytest
 import numpy as np
 import time
+from types import SimpleNamespace
 from typing import Dict, Any
 
 from mnemostroma.memory.session_index import SessionBrief
@@ -51,6 +52,9 @@ class MockContext:
         self.id_to_sid = {}
         self.sid_to_id = {}
         self.models = type('obj', (object,), {'embedder': MockEmbedder()})
+        # check_conflict reads config.tuner.conflict_min_age_sec (time-proximity gate,
+        # faec6a0): sessions closer in time than this are the same dialog, not a conflict.
+        self.config = SimpleNamespace(tuner=SimpleNamespace(conflict_min_age_sec=7200))
 
 @pytest.fixture
 def mock_ctx():
@@ -94,6 +98,40 @@ def test_decisions_contradict():
     
     contradict2 = decisions_contradict(sb1, sb3, embedder)
     assert contradict2 == False  # low cosine sim
+
+
+def test_decisions_contradict_uses_content_full():
+    """ТЗ: сравнение идёт по полному тексту события, а не по мусорному brief."""
+    embedder = MockEmbedder()
+
+    sim_vec = np.ones(384).astype(np.float16)
+    sim_vec[0] = 0.999
+
+    # briefs — мусорные обрывки, но content_full — осмысленные решения
+    sb1 = SessionBrief(
+        session_id="s1", brief="Мусор обрыв", tags=["database"],
+        importance="critical", score=0.9, resolution=1.0, created_at=0,
+        embedding=np.ones(384).astype(np.float16),
+        content_full="Решили использовать PostgreSQL вместо MongoDB",
+    )
+    sb2 = SessionBrief(
+        session_id="s2", brief="Другой мусор", tags=["database"],
+        importance="critical", score=0.9, resolution=1.0, created_at=0,
+        embedding=sim_vec,
+        content_full="Выбрали MongoDB вместо PostgreSQL категорически",
+    )
+
+    # Конфликт обнаруживается, несмотря на мусорные briefs
+    assert decisions_contradict(sb1, sb2, embedder) is True
+
+    # Одинаковый вывод — не конфликт (edit-ratio по content_full близок к 1)
+    sb_same = SessionBrief(
+        session_id="s4", brief="Мусор", tags=["database"],
+        importance="critical", score=0.9, resolution=1.0, created_at=0,
+        embedding=sim_vec,
+        content_full="Решили использовать PostgreSQL вместо MongoDB окончательно",
+    )
+    assert decisions_contradict(sb1, sb_same, embedder) is False
     
 
 def test_check_conflict(mock_ctx, base_embedding):
@@ -101,7 +139,8 @@ def test_check_conflict(mock_ctx, base_embedding):
     # Insert existing session
     sb_old = SessionBrief(
         session_id="old_1", brief="GraphQL API selected as primary protocol", 
-        tags=["api", "graphql"], importance="critical", score=0.9, resolution=1.0, created_at=int(time.time()),
+        tags=["api", "graphql"], importance="critical", score=0.9, resolution=1.0,
+        created_at=int(time.time()) - 86400,   # past the time-proximity gate
         embedding=base_embedding
     )
     
@@ -130,7 +169,8 @@ def test_conflict_ignores_background(mock_ctx, base_embedding):
     """Test that background/important sessions do not trigger critical conflicts if not critical."""
     sb_old = SessionBrief(
         session_id="old_2", brief="I like GraphQL", 
-        tags=["api", "graphql"], importance="background", score=0.5, resolution=1.0, created_at=int(time.time()),
+        tags=["api", "graphql"], importance="background", score=0.5, resolution=1.0,
+        created_at=int(time.time()) - 86400,   # past the gate: importance is what must stop it here
         embedding=base_embedding
     )
     

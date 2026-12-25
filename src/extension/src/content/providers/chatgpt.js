@@ -2,8 +2,7 @@ import { makeParser, parseJsonSafe } from './base.js';
 
 export default makeParser('chatgpt', '1.0.0', {
   allowlist: {
-    hostname: 'chatgpt.com',
-    pathPrefix: '/backend-api/',
+    hostnames: ['chatgpt.com', 'chat.openai.com'],
     methods: ['POST'],
   },
   matchRequest(meta) {

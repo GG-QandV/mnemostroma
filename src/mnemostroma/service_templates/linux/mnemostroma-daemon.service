@@ -28,7 +28,7 @@ MemoryMax=750M
 
 # Startup timeout (v1.8.4)
 TimeoutStartSec=30
-TimeoutStopSec=10
+TimeoutStopSec=30
 
 
 StandardOutput=journal

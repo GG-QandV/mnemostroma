@@ -79,14 +79,15 @@ class Dissolver:
             if not can_evict(sb, self.ctx):
                 continue
             del self.ctx.ram_index[sb.session_id]
-            # P0: clean label mappings — summary and chunk labels alike, or evicted
-            # text keeps answering searches through the labels left behind.
-            self.ctx.release_session_labels(sb.session_id)
+            # The session stays in the index: search loads its brief from disk.
+            # Without a disk there is nothing to load, so its labels must go.
+            if not self.ctx.persistence:
+                self.ctx.release_session_labels(sb.session_id)
             evicted_sessions.append(sb)      # F-2: track before count increment
             evicted_count += 1
 
         # P0: rebuild MatrixSearch to remove stale vectors
-        if evicted_count > 0:
+        if evicted_count > 0 and not self.ctx.persistence:
             _rebuild_session_index(self.ctx)
 
         # Rate-limit: when all sessions are protected, log at most once per 10 min
@@ -139,20 +140,22 @@ _IMPORTANCE_WEIGHT = {
 }
 
 
-def _eviction_priority(sb: Any) -> float:
+def _eviction_priority(sb: Any) -> tuple[float, float]:
     """Compute eviction priority (ascending = evict first).
 
     priority = importance_weight × (1 + intensity) × recency_factor
 
     recency_factor: 1.0 for brand-new, decays to 0.0 at 90 days.
-    Sessions with LOW priority are evicted first.
+    Sessions with LOW priority are evicted first. Past 90 days every priority is 0,
+    so the second element keeps important sessions longer than background ones.
     """
     import time
     imp_w = _IMPORTANCE_WEIGHT.get(getattr(sb, 'importance', 'background'), 0.3)
     intensity = float(getattr(sb, 'intensity', 0.0))
     age_days = (time.time() - getattr(sb, 'created_at', 0)) / 86400
     recency = max(0.0, 1.0 - age_days / 90.0)
-    return imp_w * (1.0 + intensity) * recency
+    weight = imp_w * (1.0 + intensity)
+    return weight * recency, weight
 
 
 def can_evict(sb: Any, ctx: Any) -> bool:

@@ -60,14 +60,14 @@ for svc in "${SERVICES[@]}"; do
 done
 
 # 5. Load agents (using modern bootstrap)
-UID=$(id -u)
+USER_UID=$(id -u)
 for svc in "${SERVICES[@]}"; do
     PLIST_DEST="${AGENT_DIR}/com.mnemostroma.${svc}.plist"
     if [ -f "$PLIST_DEST" ]; then
         # Unload if exists
-        launchctl bootout "gui/${UID}" "${PLIST_DEST}" 2>/dev/null || true
+        launchctl bootout "gui/${USER_UID}" "${PLIST_DEST}" 2>/dev/null || true
         # Load
-        launchctl bootstrap "gui/${UID}" "${PLIST_DEST}"
+        launchctl bootstrap "gui/${USER_UID}" "${PLIST_DEST}"
         echo "  ✓ Service com.mnemostroma.${svc} loaded"
     fi
 done
@@ -80,6 +80,25 @@ echo "Logs:"
 echo "  tail -f ~/.mnemostroma/daemon.log"
 echo "  tail -f ~/.mnemostroma/proxy.log"
 echo "  tail -f ~/.mnemostroma/watchdog.log"
+
+# ── Optional: External Access via Tunnel ───────────────────────────────────
+echo ""
+echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+echo "External MCP Access (optional)"
+echo "  Enables claude.ai / ChatGPT / Perplexity / Grok to reach"
+echo "  your local Mnemostroma via the OAuth tunnel adapter."
+echo ""
+VENV_BIN="$HOME/.mnemostroma/venv/bin"
+read -rp "Set up external access now? [y/N]: " _TUNNEL_CHOICE
+# bash 3.2 (macOS default) lacks lowercase expansion; use tr instead.
+_TUNNEL_CHOICE_LOWER=$(printf '%s' "$_TUNNEL_CHOICE" | tr '[:upper:]' '[:lower:]')
+if [[ "$_TUNNEL_CHOICE_LOWER" == "y" ]]; then
+    echo "Run the tunnel manually (it is never started implicitly):"
+    echo "  $VENV_BIN/mnemostroma tunnel start"
+else
+    echo "Skipped. Run '$VENV_BIN/mnemostroma tunnel start' any time to add external access."
+fi
+
 echo ""
 echo "📢 IMPORTANT NEXT STEP:"
 echo "To capture chat sessions from Claude, Perplexity, ChatGPT, Gemini, etc. into Mnemostroma,"

@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from ..core import SystemContext
+from ..memory.hnsw import ram_neighbours
 from ..memory.session_index import SessionBrief
 
 logger = logging.getLogger("mnemostroma.tuner")
@@ -121,7 +122,7 @@ def check_conflict(new_sb: SessionBrief, ctx: SystemContext) -> bool:
     k_to_query = min(10, count)
 
     try:
-        labels, distances = ctx.session_index.knn_query(vec.reshape(1, -1), k=k_to_query)
+        labels, distances = ram_neighbours(ctx, vec.reshape(1, -1), k_to_query)
     except Exception as e:
         logger.warning(f"Failed HNSW knn_query for conflict check: {e}")
         return False

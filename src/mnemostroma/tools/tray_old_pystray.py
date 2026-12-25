@@ -14,10 +14,11 @@ Colour legend:
 Install extras: pip install mnemostroma[tray]
 Usage:          mnemostroma tray [--db logs.db] [--interval 3]
 """
-import sqlite3
 import threading
 import time
 from pathlib import Path
+
+from mnemostroma.tools.tray_status import detect_status as _detect_status
 
 # ── Status constants ────────────────────────────────────────────
 _ST_PROCESSING = "processing"
@@ -76,58 +77,6 @@ def _make_icon(status: str):
     return img
 
 
-# ── DB polling ──────────────────────────────────────────────────
-
-def _detect_status(db_path: Path) -> str:
-    """Query logs.db and return current status string."""
-    if not db_path.exists():
-        return _ST_ERROR
-
-    try:
-        conn = sqlite3.connect(str(db_path), timeout=2)
-        now_ms = int(time.time() * 1000)
-
-        # Last any event
-        row = conn.execute(
-            "SELECT ts, level FROM onnx_logs ORDER BY ts DESC LIMIT 1"
-        ).fetchone()
-
-        if row is None:
-            conn.close()
-            return _ST_IDLE
-
-        last_ts, last_level = row
-        secs_ago = (now_ms - last_ts) / 1000
-
-        # Errors in last 60s
-        errors = conn.execute(
-            "SELECT COUNT(*) FROM onnx_logs WHERE level='ERROR' AND ts > ?",
-            (now_ms - 60_000,)
-        ).fetchone()[0]
-
-        # Warnings in last 60s
-        warnings = conn.execute(
-            "SELECT COUNT(*) FROM onnx_logs WHERE level='WARNING' AND ts > ?",
-            (now_ms - 60_000,)
-        ).fetchone()[0]
-
-        conn.close()
-
-        if errors:
-            return _ST_ERROR
-        if warnings:
-            return _ST_WARNING
-        if secs_ago < 5:
-            return _ST_PROCESSING
-        if secs_ago < 30:
-            return _ST_CONNECTED
-        # Check if daemon was ever alive (health check exists)
-        return _ST_IDLE
-
-    except Exception:
-        return _ST_ERROR
-
-
 # ── Tray runner ─────────────────────────────────────────────────
 
 def run_tray(db_path: Path, interval: int = 3):
@@ -161,8 +110,8 @@ def run_tray(db_path: Path, interval: int = 3):
         status = current_status[0]
         try:
             icon.notify(_LABELS[status], "Mnemostroma")
-        except Exception:
-            pass  # notifications not supported on all platforms
+        except (NotImplementedError, RuntimeError, OSError, AttributeError) as e:
+            print(f"Notification failed: {e}")  # notifications not supported on all platforms
 
     def _restart_daemon(icon, item):
         """Restart daemon via systemctl; tray stays alive."""

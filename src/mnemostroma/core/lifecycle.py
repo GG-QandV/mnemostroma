@@ -6,10 +6,33 @@ import signal
 import sys
 from typing import TYPE_CHECKING
 
+import psutil
+
+from mnemostroma.core.tasks import spawn
+
 if TYPE_CHECKING:
     from mnemostroma.conductor import Conductor
 
 logger = logging.getLogger(__name__)
+
+def _terminate_group_children() -> None:
+    """SIGTERM child processes that share our process group.
+
+    Signalling the whole group would also hit this process (re-entering the
+    handler) and unrelated siblings such as the parent shell's pipeline.
+    Detached children (own session) are left running on purpose.
+    """
+    try:
+        own_group = os.getpgrp()
+        for child in psutil.Process().children(recursive=True):
+            try:
+                if os.getpgid(child.pid) == own_group:
+                    child.terminate()
+            except (ProcessLookupError, PermissionError, OSError, psutil.Error):
+                continue
+    except psutil.Error:
+        pass
+
 
 def register_signal_handlers(conductor: "Conductor") -> None:
     """Register OS signal handlers for graceful shutdown and out-of-band commands."""
@@ -20,13 +43,15 @@ def register_signal_handlers(conductor: "Conductor") -> None:
 
     if sys.platform != "win32":
         # Unix: add_signal_handler works on SelectorEventLoop
+        shutting_down = False
+
         def handle_termination():
+            nonlocal shutting_down
+            if shutting_down:  # a repeated signal must not interrupt the flush
+                return
+            shutting_down = True
             logger.info("Graceful shutdown triggered via signal.")
-            # Kill the entire process group — catches any forked orphans
-            try:
-                os.killpg(os.getpgid(0), signal.SIGTERM)
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
+            _terminate_group_children()
             if main_task:
                 main_task.cancel()
 
@@ -38,7 +63,7 @@ def register_signal_handlers(conductor: "Conductor") -> None:
             def _on_flush():
                 ctx = conductor.ctx
                 if ctx and ctx.persistence:
-                    asyncio.ensure_future(ctx.persistence.flush())
+                    spawn(ctx.persistence.flush(), "sigusr1_flush")
                     logger.info("SIGUSR1: flush triggered")
             loop.add_signal_handler(signal.SIGUSR1, _on_flush)
 
@@ -48,7 +73,7 @@ def register_signal_handlers(conductor: "Conductor") -> None:
                 ctx = conductor.ctx
                 if ctx:
                     from mnemostroma.tools.admin import ctx_dump
-                    asyncio.ensure_future(ctx_dump(ctx))
+                    spawn(ctx_dump(ctx), "sigusr2_dump")
                     logger.info("SIGUSR2: dump triggered")
             loop.add_signal_handler(signal.SIGUSR2, _on_dump)
     else:

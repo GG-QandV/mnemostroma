@@ -8,12 +8,43 @@ from typing import Any
 
 import aiosqlite
 
-from ..memory.session_index import RawObservation
-from .schemas import ALL_SCHEMAS
+from ..memory.session_index import RawObservation, embedding_model_key
+from .schemas import ALL_INDICES, ALL_SCHEMAS, SESSION_WORDS, SESSION_WORDS_TRIGGERS
 
 _LOGS_ID_DB_ = ""  # internal diagnostics id
 
 logger = logging.getLogger("mnemostroma.storage")
+
+
+def _decode_anchor_vector(blob: Any, anchor_id: str, broken: list[str]) -> Any:
+    """float32 vector from a stored float16 blob; None and ``anchor_id`` noted if corrupt."""
+    import numpy as np
+    if blob is None:
+        return None
+    try:
+        return np.frombuffer(blob, dtype=np.float16).astype(np.float32)
+    except (ValueError, TypeError):
+        broken.append(anchor_id)
+        return None
+
+
+def _warn_broken_embeddings(broken: list[str]) -> None:
+    """One line per query, not per row."""
+    if broken:
+        logger.warning(
+            "Corrupt embedding in %d anchor(s), loaded without a vector (first: %s)",
+            len(broken), broken[0],
+        )
+
+
+async def migrate(db: aiosqlite.Connection, sql: str) -> None:
+    """Run one schema change; "already done" is normal, anything else is logged."""
+    try:
+        await db.execute(sql)
+        await db.commit()
+    except aiosqlite.Error as e:
+        if "duplicate column" not in str(e):
+            logger.error(f"Schema migration failed: {e} | {sql}")
 
 
 async def init_db(db_path: str | Path, config: Any | None = None) -> aiosqlite.Connection:
@@ -43,7 +74,7 @@ async def init_db(db_path: str | Path, config: Any | None = None) -> aiosqlite.C
     async with db.execute(f"PRAGMA mmap_size={mmap_sz}") as cur:
         await cur.fetchall()
 
-    # Apply all table schemas and indices
+    # Apply all table schemas
     for schema in ALL_SCHEMAS:
         await db.execute(schema)
 
@@ -72,6 +103,9 @@ async def init_db(db_path: str | Path, config: Any | None = None) -> aiosqlite.C
     # Migrations
     await check_anchor_schema(db)
     await check_session_schema(db)
+    for index in ALL_INDICES:
+        await migrate(db, index)
+    await _init_session_words(db)
 
     # Gateway R1: outbox/audit schema — always created, independent of
     # gateway.enabled (ADR-006). Deferred import avoids circular dependency
@@ -84,78 +118,54 @@ async def init_db(db_path: str | Path, config: Any | None = None) -> aiosqlite.C
     return db
 
 
+async def _init_session_words(db: aiosqlite.Connection) -> None:
+    """Create the word index and add the sessions it does not know yet."""
+    try:
+        for sql in SESSION_WORDS:
+            await db.execute(sql)
+    except aiosqlite.OperationalError as e:
+        # An SQLite build without FTS5: triggers left by another build would break every write.
+        logger.warning("word search is off: %s", e)
+        for name in SESSION_WORDS_TRIGGERS:
+            await db.execute(f"DROP TRIGGER IF EXISTS {name}")
+
+
 async def check_anchor_schema(db: aiosqlite.Connection) -> None:
     """Add missing columns to anchors table (migrations)."""
     # t_rel — added in v1.6
-    try:
-        await db.execute(
-            "ALTER TABLE anchors ADD COLUMN "
-            "t_rel TEXT NOT NULL DEFAULT '{\"after\":[],\"before\":[],\"caused_by\":[],\"during\":[]}'"
-        )
-        await db.commit()
-    except Exception:
-        pass
+    await migrate(
+        db, "ALTER TABLE anchors ADD COLUMN "
+        "t_rel TEXT NOT NULL DEFAULT '{\"after\":[],\"before\":[],\"caused_by\":[],\"during\":[]}'"
+    )
     # embedding — added in Phase 11 (Guardian/Surfacing semantic match)
-    try:
-        await db.execute("ALTER TABLE anchors ADD COLUMN embedding BLOB")
-        await db.commit()
-    except Exception:
-        pass
+    await migrate(db, "ALTER TABLE anchors ADD COLUMN embedding BLOB")
     # idx_anchors_flags_outcome — added in Phase 2 (Dreamer disk scan)
-    # Expression indices require SQLite 3.9.0+. Silently skip on older builds.
-    try:
-        await db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_anchors_flags_outcome "
-            "ON anchors(json_extract(flags, '$.outcome'))"
-        )
-        await db.commit()
-    except Exception:
-        pass
+    await migrate(
+        db, "CREATE INDEX IF NOT EXISTS idx_anchors_flags_outcome "
+        "ON anchors(json_extract(flags, '$.outcome'))"
+    )
+
 
 async def check_session_schema(db: aiosqlite.Connection) -> None:
-    """Migrate sessions table for v1.7.1 (resolution, intensity)."""
-    # 1. resolution
-    try:
-        await db.execute("ALTER TABLE sessions ADD COLUMN resolution REAL DEFAULT 1.0")
-        await db.commit()
-    except Exception:
-        pass
-    
-    # 2. intensity
-    try:
-        await db.execute("ALTER TABLE sessions ADD COLUMN intensity REAL DEFAULT 0.0")
-        await db.commit()
-    except Exception:
-        pass
+    """Add missing columns to sessions table (migrations)."""
+    for sql in (
+        "ALTER TABLE sessions ADD COLUMN resolution REAL DEFAULT 1.0",   # v1.7.1
+        "ALTER TABLE sessions ADD COLUMN intensity REAL DEFAULT 0.0",    # v1.7.1
+        "ALTER TABLE sessions ADD COLUMN session_type TEXT",             # v1.11.0
+        "CREATE INDEX IF NOT EXISTS idx_sessions_type ON sessions(session_type)",
+        "ALTER TABLE sessions ADD COLUMN event_role TEXT",               # v2.4
+        "ALTER TABLE sessions ADD COLUMN project_id TEXT",               # v2.6
+        "CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id)",
+    ):
+        await migrate(db, sql)
 
-    # 3. session_type (v1.11.0)
-    try:
-        await db.execute("ALTER TABLE sessions ADD COLUMN session_type TEXT")
-        await db.execute("CREATE INDEX IF NOT EXISTS idx_sessions_type ON sessions(session_type)")
-        await db.commit()
-    except Exception:
-        pass
 
-    # 4. event_role (v2.4+)
-    try:
-        await db.execute("ALTER TABLE sessions ADD COLUMN event_role TEXT")
-        await db.commit()
-    except Exception:
-        pass
-
-    # 5. project_id (v2.6+)
-    try:
-        await db.execute("ALTER TABLE sessions ADD COLUMN project_id TEXT")
-        await db.commit()
-    except Exception:
-        pass
-    try:
-        await db.execute(
-            "CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id)"
-        )
-        await db.commit()
-    except Exception:
-        pass
+# What _row_to_brief() expects, in this order.
+_BRIEF_COLUMNS = (
+    "session_id, created_at, importance, tags, brief, conflict, urgency, deadline_ts, "
+    "urgency_expired, bare_entity, implicit_score, resolution, intensity, embedding, "
+    "project_id, use_count, deep_use_count, last_use_ts, embedding_model_version"
+)
 
 
 class DatabaseManager:
@@ -174,24 +184,15 @@ class DatabaseManager:
     def __init__(self, db: aiosqlite.Connection, config: Any, ctx: Any | None = None):
         self.db = db
         self.config = config.storage
-        self._embedding_model_key = self._resolve_embedding_model_key(config)
+        self._embedding_model_key = embedding_model_key(config)
         self.ctx = ctx  # SystemContext — wired after bootstrap
         self.queue: asyncio.Queue = asyncio.Queue()
         self._worker_task: asyncio.Task | None = None
         self._running: bool = False
-
-    @staticmethod
-    def _resolve_embedding_model_key(config: Any) -> str:
-        """Active embedder identifier, used as the index-invalidation marker."""
-        default = "multilingual-e5-small"
-        try:
-            manifest = getattr(config, "manifest", None)
-            if manifest is None:
-                return default
-            m_def = manifest.active_models.get("session_embedder")
-            return getattr(m_def, "model_key", None) or default
-        except Exception:
-            return default
+        # Items taken off the queue but not committed yet, shared by _worker and flush().
+        self._batch: list[Any] = []
+        self._write_lock = asyncio.Lock()
+        self._expected_dim: int | None = None  # set by check_embedding_dim()
 
     async def start(self) -> None:
         """Start the async flush worker."""
@@ -203,24 +204,36 @@ class DatabaseManager:
     async def flush(self) -> None:
         """Drain the pending write queue to SQLite immediately.
 
-        Safe to call while _worker is running. Consumes all queued items
-        synchronously via get_nowait(), bypassing the worker's batch timer.
+        On return everything queued before the call is committed, including items
+        the worker had already taken; if the commit fails, the error is raised.
         Stops at the stop sentinel (None) and returns it to the queue intact.
         Called by Dissolver before eviction and by the SIGUSR1 handler.
         """
-        batch: list[Any] = []
         while not self.queue.empty():
-            try:
-                item = self.queue.get_nowait()
+            item = self.queue.get_nowait()
+            if item is None:          # stop sentinel — return it so stop() works
                 self.queue.task_done()
-                if item is None:          # stop sentinel — return it so stop() works
-                    await self.queue.put(None)
-                    break
-                batch.append(item)
-            except asyncio.QueueEmpty:
+                self.queue.put_nowait(None)
                 break
-        if batch:
-            await self._flush_batch(batch)
+            self._batch.append(item)
+        await self._flush_pending()
+
+    async def _flush_pending(self) -> None:
+        """Commit self._batch; task_done() only after the commit, so join() is truthful.
+
+        The lock makes a caller wait for a batch another task is writing right now.
+        """
+        async with self._write_lock:
+            batch, self._batch = self._batch, []
+            if not batch:
+                return
+            try:
+                await self._flush_batch(batch)
+            except BaseException:
+                self._batch = batch + self._batch  # keep for the next attempt
+                raise
+            for _ in batch:
+                self.queue.task_done()
 
     async def stop(self) -> None:
         """Gracefully stop the worker and flush remaining data."""
@@ -251,48 +264,77 @@ class DatabaseManager:
                 )
 
     async def check_embedding_dim(self, expected_dim: int) -> None:
-        """Wipe stale embeddings if stored dimension != expected (768 -> 384 migration)."""
+        """Detect session vectors of another dimension (e.g. 768 after a move to 384).
+
+        Nothing is deleted: the texts are the user's memory and vectors can be
+        recomputed from them. Stale vectors are ignored on load (_decode_embedding)
+        and stay on disk until the session is embedded again.
+        """
+        self._expected_dim = expected_dim
         try:
-            async with self.db.execute("SELECT embedding FROM sessions WHERE embedding IS NOT NULL LIMIT 1") as cursor:
-                row = await cursor.fetchone()
-                if row is None or row[0] is None:
-                    return # Empty DB or no embeddings
-                
-                stored_blob = row[0]
-                # float16 = 2 bytes per dimension
-                stored_dim = len(stored_blob) // 2
-                
-                if stored_dim == expected_dim:
-                    return # Dimensions match
-                
-                logger.warning(
-                    f"dim_migration | stored_dim={stored_dim} expected_dim={expected_dim} -> wiping stale data"
+            async with self.db.execute(
+                "SELECT COUNT(*) FROM sessions "
+                "WHERE embedding IS NOT NULL AND length(embedding) != ?",
+                (expected_dim * 2,),  # float16 = 2 bytes per dimension
+            ) as cursor:
+                stale = (await cursor.fetchone())[0]
+            if stale:
+                logger.error(
+                    "reembed_required | expected_dim=%d stale_sessions=%d "
+                    "-> kept on disk, excluded from semantic search; stop the daemon and run: "
+                    "python -m mnemostroma.tools.reembed",
+                    expected_dim, stale,
                 )
-                
-                # Wipe all tables containing embeddings
-                await self.db.execute("DELETE FROM sessions")
-                # Wipe content tables if they exist
-                await self.db.execute("DELETE FROM content_blocks")
-                await self.db.execute("DELETE FROM content_versions")
-                
-                await self.db.commit()
-                logger.warning("dim_migration | wipe complete, indices will rebuild empty")
-                
         except aiosqlite.Error as e:
             logger.error(f"dim_migration check failed (SQLite): {e}")
-        except Exception as e:
-            logger.error(f"dim_migration check failed: {e}")
+
+    def _decode_embedding(self, blob: bytes | None) -> Any | None:
+        """float16 vector from its BLOB, or None if absent or of a stale dimension."""
+        import numpy as np
+
+        if not blob:
+            return None
+        if self._expected_dim is not None and len(blob) != self._expected_dim * 2:
+            return None
+        return np.frombuffer(blob, dtype=np.float16)
+
+    def _row_to_brief(self, row: Any) -> Any:
+        """SessionBrief from a row of _BRIEF_COLUMNS."""
+        from ..memory.session_index import SessionBrief
+
+        return SessionBrief(
+            session_id=row[0],
+            created_at=row[1],
+            importance=row[2],
+            tags=json.loads(row[3]) if row[3] else [],
+            brief=row[4],
+            score=0.0,  # dynamic
+            conflict_flag=bool(row[5]),
+            urgency=row[6],
+            deadline_ts=row[7],
+            urgency_expired=bool(row[8]),
+            bare_entity=bool(row[9]),
+            implicit_score=0.5 if row[10] is None else row[10],
+            resolution=1.0 if row[11] is None else row[11],
+            intensity=0.0 if row[12] is None else row[12],
+            embedding=self._decode_embedding(row[13]),
+            project_id=row[14],
+            use_count=row[15] or 0,
+            deep_use_count=row[16] or 0,
+            last_use_ts=row[17],
+            embedding_model_version=row[18] or self._embedding_model_key,
+        )
 
     async def check_embedding_model(self, model_key: str | None = None) -> bool:
-        """Wipe embeddings when the active embedder differs from the registered one.
+        """Detect vectors made by an embedder other than the active one.
 
         check_embedding_dim() cannot catch a same-dimension model swap
         (e5-small 384d -> granite-r2 384d): the vectors stay readable but are no
         longer comparable, and the search silently returns noise.
 
-        Data is never dropped while it can be recovered: if session texts are still
-        present, the wipe is refused and a re-embedding run is requested instead
-        (scripts/reembed_history.py). Returns True only when a wipe happened.
+        Nothing is deleted: a session without its full text still has a brief, and
+        content versions keep content_raw. Returns True while re-embedding is
+        pending; mnemostroma.tools.reembed does it and registers the new model.
         """
         key = model_key or self._embedding_model_key
         try:
@@ -315,31 +357,13 @@ class DatabaseManager:
                 await self._register_embedding_model(key)
                 return False
 
-            # Model changed. Prefer re-embedding over destroying the user's memory.
-            async with self.db.execute(
-                "SELECT COUNT(*) FROM sessions WHERE content_full IS NOT NULL"
-            ) as cursor:
-                recoverable = (await cursor.fetchone())[0]
-
-            if recoverable:
-                logger.error(
-                    "reembed_required | registered=%s active=%s recoverable_sessions=%d "
-                    "-> index is stale, run scripts/reembed_history.py",
-                    registered, key, recoverable,
-                )
-                if self.ctx is not None:
-                    self.ctx.metrics["embedding_migration_pending"] = True
-                return False
-
-            logger.warning(
-                "wipe_no_source_text | registered=%s active=%s -> wiping stale embeddings",
+            logger.error(
+                "reembed_required | registered=%s active=%s "
+                "-> index is stale, stop the daemon and run: python -m mnemostroma.tools.reembed",
                 registered, key,
             )
-            await self.db.execute("DELETE FROM sessions")
-            await self.db.execute("DELETE FROM content_blocks")
-            await self.db.execute("DELETE FROM content_versions")
-            await self.db.commit()
-            await self._register_embedding_model(key)
+            if self.ctx is not None:
+                self.ctx.metrics["embedding_migration_pending"] = True
             return True
 
         except aiosqlite.Error as e:
@@ -375,6 +399,7 @@ class DatabaseManager:
             List of (session_id, numpy_vector) tuples.
         """
         results = []
+        stale = 0
         try:
             import numpy as np
             async with self.db.execute(
@@ -385,13 +410,15 @@ class DatabaseManager:
                     try:
                         vec = np.frombuffer(raw_bytes, dtype=np.float16)
                         if vec.shape[0] != expected_dim:
-                            logger.warning(f"Dimension mismatch for {session_id}: expected {expected_dim}, got {vec.shape[0]}")
+                            stale += 1
                             continue
                         results.append((session_id, vec))
                     except Exception as e:
                         logger.error(f"Failed to deserialize embedding for {session_id}: {e}")
         except Exception as e:
             logger.error(f"Error fetching embeddings for hydration: {e}")
+        if stale:
+            logger.warning(f"{stale} session vectors skipped: dimension != {expected_dim}")
         
         return results
 
@@ -406,15 +433,10 @@ class DatabaseManager:
         Returns:
             List of SessionBrief objects.
         """
-        from ..memory.session_index import SessionBrief
         results = []
         try:
-            import numpy as np
 
-            sql = """SELECT session_id, created_at, importance, tags, brief,
-                             conflict, urgency, deadline_ts, urgency_expired, bare_entity,
-                             implicit_score, resolution, intensity, embedding, project_id
-                      FROM sessions
+            sql = f"""SELECT {_BRIEF_COLUMNS} FROM sessions
                       ORDER BY
                         CASE importance
                           WHEN 'critical'  THEN 3
@@ -430,42 +452,13 @@ class DatabaseManager:
 
             async with self.db.execute(sql, params) as cursor:
                 async for row in cursor:
-                    session_id, created_at, importance, tags_json, brief, conflict, \
-                    urgency, deadline_ts, urgency_expired, bare_entity, \
-                    implicit_score, resolution, intensity, embed_bytes, project_id = row
-                    
-                    embedding = None
-                    if embed_bytes:
-                        embedding = np.frombuffer(embed_bytes, dtype=np.float16)
-                    
                     # Guard: created_at must never be None or zero
-                    if created_at is None or created_at == 0:
+                    if not row[1]:
                         logger.error(
-                            "Hydration invariant: session %s has created_at=%s",
-                            session_id, created_at,
+                            "Hydration invariant: session %s has created_at=%s", row[0], row[1],
                         )
                         continue
-
-                    sb = SessionBrief(
-                        session_id=session_id,
-                        brief=brief,
-                        tags=json.loads(tags_json),
-                        importance=importance,
-                        score=0.0, # Dynamic
-                        resolution=resolution,
-                        created_at=created_at,
-                        conflict_flag=bool(conflict),
-                        urgency=urgency,
-                        deadline_ts=deadline_ts,
-                        urgency_expired=bool(urgency_expired),
-                        bare_entity=bool(bare_entity),
-                        embedding=embedding,
-                        implicit_score=implicit_score,
-                        intensity=intensity,
-                        project_id=project_id,
-                        embedding_model_version=self._embedding_model_key
-                    )
-                    results.append(sb)
+                    results.append(self._row_to_brief(row))
         except Exception as e:
             logger.error(f"Error fetching session briefs for hydration: {e}")
             
@@ -476,46 +469,13 @@ class DatabaseManager:
 
         Returns SessionBrief or None if not found.
         """
-        from ..memory.session_index import SessionBrief
         try:
-            import numpy as np
             async with self.db.execute(
-                """SELECT session_id, created_at, importance, tags, brief,
-                          conflict, urgency, deadline_ts, urgency_expired, bare_entity,
-                          implicit_score, resolution, intensity, embedding, project_id
-                   FROM sessions WHERE session_id = ?""",
+                f"SELECT {_BRIEF_COLUMNS} FROM sessions WHERE session_id = ?",
                 (session_id,)
             ) as cursor:
                 row = await cursor.fetchone()
-                if row is None:
-                    return None
-                session_id_, created_at, importance, tags_json, brief, conflict, \
-                urgency, deadline_ts, urgency_expired, bare_entity, \
-                implicit_score, resolution, intensity, embed_bytes, project_id = row
-
-                embedding = None
-                if embed_bytes:
-                    embedding = np.frombuffer(embed_bytes, dtype=np.float16)
-
-                return SessionBrief(
-                    session_id=session_id_,
-                    brief=brief,
-                    tags=json.loads(tags_json),
-                    importance=importance,
-                    score=0.0,
-                    resolution=resolution,
-                    created_at=created_at,
-                    conflict_flag=bool(conflict),
-                    urgency=urgency,
-                    deadline_ts=deadline_ts,
-                    urgency_expired=bool(urgency_expired),
-                    bare_entity=bool(bare_entity),
-                    embedding=embedding,
-                    implicit_score=implicit_score,
-                    intensity=intensity,
-                    project_id=project_id,
-                    embedding_model_version=self._embedding_model_key
-                )
+                return self._row_to_brief(row) if row else None
         except Exception as e:
             logger.error(f"get_session_by_id({session_id}): {e}")
             return None
@@ -554,55 +514,66 @@ class DatabaseManager:
 
     async def list_sessions_by_score(self, limit: int = 50) -> list:
         """List sessions ordered by implicit_score DESC."""
-        import numpy as np
 
-        from ..memory.session_index import SessionBrief
         results = []
         try:
             async with self.db.execute(
-                """SELECT session_id, created_at, importance, tags, brief,
-                          conflict, urgency, deadline_ts, urgency_expired, bare_entity,
-                          implicit_score, resolution, intensity, embedding, project_id
-                   FROM sessions
-                   ORDER BY implicit_score DESC
-                   LIMIT ?""",
+                f"SELECT {_BRIEF_COLUMNS} FROM sessions ORDER BY implicit_score DESC LIMIT ?",
                 (limit,)
             ) as cursor:
                 async for row in cursor:
-                    embedding = None
-                    if row[13] is not None:
-                        try:
-                            embedding = np.frombuffer(row[13], dtype=np.float16)
-                        except Exception:
-                            pass
-                    results.append(SessionBrief(
-                        session_id=row[0],
-                        created_at=row[1],
-                        importance=row[2],
-                        tags=json.loads(row[3]),
-                        brief=row[4],
-                        score=row[10], # Use implicit_score
-                        resolution=row[11] if row[11] is not None else 1.0,
-                        conflict_flag=bool(row[5]),
-                        urgency=row[6],
-                        deadline_ts=row[7],
-                        urgency_expired=bool(row[8]),
-                        bare_entity=bool(row[9]),
-                        embedding=embedding,
-                        implicit_score=row[10] if row[10] is not None else 0.5,
-                        intensity=row[12] if row[12] is not None else 0.0,
-                        embedding_model_version=self._embedding_model_key,
-                        project_id=row[14] if row[14] is not None else None,
-                    ))
+                    brief = self._row_to_brief(row)
+                    brief.score = brief.implicit_score
+                    results.append(brief)
         except Exception as e:
             logger.error(f"list_sessions_by_score failed: {e}")
         return results
 
-    async def list_sessions_by_tags(self, tags: list[str], limit: int = 50) -> list:
-        """Unified wrapper for find_sessions_by_flags(has_tag=...)."""
-        # For multi-tag support, we take the first one or implement a complex query.
-        # Starting with simpler mapping as requested.
-        return await self.find_sessions_by_flags(has_tag=tags[0] if tags else None, limit=limit)
+    async def list_sessions_by_tags(
+        self, tags: list[str], limit: int = 50, importance: str | None = None
+    ) -> list:
+        """Sessions that have every one of ``tags``, newest first."""
+        where = ["EXISTS (SELECT 1 FROM json_each(sessions.tags) WHERE value = ?)"] * len(tags)
+        params: list[Any] = list(tags)
+        if importance is not None:
+            where.append("importance = ?")
+            params.append(importance)
+        async with self.db.execute(
+            f"SELECT {_BRIEF_COLUMNS} FROM sessions WHERE {' AND '.join(where) or '1'} "
+            "ORDER BY created_at DESC LIMIT ?",
+            (*params, limit),
+        ) as cursor:
+            return [self._row_to_brief(row) async for row in cursor]
+
+    async def search_session_words(self, match: str, limit: int) -> list[tuple[str, float, str]]:
+        """Sessions for an FTS5 expression, best first: (session_id, score > 0, text)."""
+        try:
+            return [tuple(row) for row in await self.db.execute_fetchall(
+                "SELECT session_id, -bm25(session_words), body FROM session_words "
+                "WHERE session_words MATCH ? ORDER BY bm25(session_words) LIMIT ?",
+                (match, limit),
+            )]
+        except aiosqlite.OperationalError as e:
+            logger.warning("word search failed: %s", e)
+            return []
+
+    async def get_session_texts(self, session_ids: list[str], max_chars: int) -> dict[str, str]:
+        """First ``max_chars`` of content_full by session id; sessions without text are left out."""
+        marks = ",".join("?" * len(session_ids))
+        rows = await self.db.execute_fetchall(
+            f"SELECT session_id, substr(content_full, 1, ?) FROM sessions "
+            f"WHERE session_id IN ({marks}) AND content_full != ''",
+            (max_chars, *session_ids),
+        )
+        return dict(rows)
+
+    async def get_sessions_by_ids(self, session_ids: list[str]) -> list:
+        """SessionBriefs for the given ids; missing ones are left out."""
+        marks = ",".join("?" * len(session_ids))
+        async with self.db.execute(
+            f"SELECT {_BRIEF_COLUMNS} FROM sessions WHERE session_id IN ({marks})", session_ids
+        ) as cursor:
+            return [self._row_to_brief(row) async for row in cursor]
 
     async def get_all_content_embeddings(self, expected_dim: int = 768) -> list[tuple[str, int, Any]]:
         """Retrieve all content embeddings for HNSW content hydration.
@@ -667,8 +638,8 @@ class DatabaseManager:
 
     async def load_anchors(self, limit: int = 1000) -> list:
         """Load most recently accessed anchors for RAM index hydration."""
-        import numpy as np
         anchors = []
+        broken: list[str] = []
         try:
             async with self.db.execute(
                 """SELECT anchor_id, session_id, anchor_type, brief, key_facts, flags,
@@ -681,12 +652,7 @@ class DatabaseManager:
             ) as cursor:
                 async for row in cursor:
                     from ..subconscious.anchor import Anchor
-                    emb = None
-                    if row[12] is not None:
-                        try:
-                            emb = np.frombuffer(row[12], dtype=np.float16).astype(np.float32)
-                        except Exception:
-                            pass
+                    emb = _decode_anchor_vector(row[12], row[0], broken)
                     anchors.append(Anchor(
                         anchor_id=row[0],
                         session_id=row[1],
@@ -704,11 +670,11 @@ class DatabaseManager:
                     ))
         except Exception as e:
             logger.error(f"Error loading anchors: {e}")
+        _warn_broken_embeddings(broken)
         return anchors
 
     async def get_anchor(self, anchor_id: str) -> Any | None:
         """Load single anchor from SQLite (for resurface from silt)."""
-        import numpy as np
         try:
             async with self.db.execute(
                 """SELECT anchor_id, session_id, anchor_type, brief, key_facts, flags,
@@ -721,12 +687,9 @@ class DatabaseManager:
                 if row is None:
                     return None
 
-                emb = None
-                if row[12] is not None:
-                    try:
-                        emb = np.frombuffer(row[12], dtype=np.float16).astype(np.float32)
-                    except Exception:
-                        pass
+                broken: list[str] = []
+                emb = _decode_anchor_vector(row[12], row[0], broken)
+                _warn_broken_embeddings(broken)
 
                 from ..subconscious.anchor import Anchor
                 return Anchor(
@@ -777,7 +740,6 @@ class DatabaseManager:
         Returns:
             List of Anchor objects, ordered by last_accessed_at DESC.
         """
-        import numpy as np
 
         from ..subconscious.anchor import Anchor
 
@@ -815,15 +777,11 @@ class DatabaseManager:
         )
 
         results = []
+        broken: list[str] = []
         try:
             async with self.db.execute(sql, params) as cursor:
                 async for row in cursor:
-                    emb = None
-                    if row[12] is not None:
-                        try:
-                            emb = np.frombuffer(row[12], dtype=np.float16).astype(np.float32)
-                        except Exception:
-                            pass
+                    emb = _decode_anchor_vector(row[12], row[0], broken)
                     results.append(Anchor(
                         anchor_id=row[0],
                         session_id=row[1],
@@ -841,6 +799,7 @@ class DatabaseManager:
                     ))
         except Exception as e:
             logger.error("find_anchors_by_flags failed: %s", e)
+        _warn_broken_embeddings(broken)
         return results
 
     async def find_sessions_by_flags(
@@ -869,9 +828,7 @@ class DatabaseManager:
         """
         import sqlite3
 
-        import numpy as np
 
-        from ..memory.session_index import SessionBrief
 
         conditions = []
         params: list = []
@@ -907,9 +864,7 @@ class DatabaseManager:
         params.extend([limit, offset])
 
         sql = (
-            f"SELECT s.session_id, s.created_at, s.importance, s.tags, s.brief, "
-            f"s.conflict, s.urgency, s.deadline_ts, s.urgency_expired, s.bare_entity, "
-            f"s.implicit_score, s.resolution, s.intensity, s.embedding, s.project_id "
+            f"SELECT {_BRIEF_COLUMNS} "
             f"FROM sessions s "
             f"{where} "
             f"ORDER BY s.created_at DESC "
@@ -920,31 +875,7 @@ class DatabaseManager:
         try:
             async with self.db.execute(sql, params) as cursor:
                 async for row in cursor:
-                    embedding = None
-                    if row[13] is not None:
-                        try:
-                            embedding = np.frombuffer(row[13], dtype=np.float16)
-                        except Exception:
-                            pass
-                    results.append(SessionBrief(
-                        session_id=row[0],
-                        created_at=row[1],
-                        importance=row[2],
-                        tags=json.loads(row[3]),
-                        brief=row[4],
-                        score=0.0,
-                        resolution=row[11] if row[11] is not None else 1.0,
-                        conflict_flag=bool(row[5]),
-                        urgency=row[6],
-                        deadline_ts=row[7],
-                        urgency_expired=bool(row[8]),
-                        bare_entity=bool(row[9]),
-                        embedding=embedding,
-                        implicit_score=row[10] if row[10] is not None else 0.5,
-                        intensity=row[12] if row[12] is not None else 0.0,
-                        embedding_model_version=self._embedding_model_key,
-                        project_id=row[14] if row[14] is not None else None,
-                    ))
+                    results.append(self._row_to_brief(row))
         except Exception as e:
             logger.error("find_sessions_by_flags failed: %s", e)
         return results
@@ -1164,7 +1095,6 @@ class DatabaseManager:
 
     async def _worker(self) -> None:
         """Background worker that flushes batched sessions to SQLite."""
-        batch: list[Any] = []
         last_flush = time.time()
 
         while True:
@@ -1179,25 +1109,28 @@ class DatabaseManager:
                     item = "TIMEOUT"
 
                 if item is None:  # Shutdown sentinel MUST be checked first
-                    if batch:
-                        await self._flush_batch(batch)
+                    try:
+                        await self._flush_pending()
+                    except Exception as e:
+                        # Must not go on: the sentinel is consumed, stop() would hang.
+                        logger.error(
+                            f"Final flush failed, {len(self._batch)} items lost: {e}",
+                            exc_info=True,
+                        )
                     self.queue.task_done()
                     break
 
                 if item != "TIMEOUT":
-                    batch.append(item)
-                    # We call task_done() after processing or batching
-                    self.queue.task_done()
+                    self._batch.append(item)
 
                 now = time.time()
                 should_flush = (
-                    len(batch) >= self.config.batch_flush_size or
+                    len(self._batch) >= self.config.batch_flush_size or
                     (now - last_flush) >= self.config.async_flush_interval_sec
                 )
-                if batch and should_flush:
-                    await self._flush_batch(batch)
-                    batch = []
+                if self._batch and should_flush:
                     last_flush = now
+                    await self._flush_pending()
 
             except aiosqlite.Error as e:
                 logger.error(f"SQLite error in worker: {e}", exc_info=True)
@@ -1245,11 +1178,13 @@ class DatabaseManager:
                             urgency_expired = excluded.urgency_expired,
                             project_id = COALESCE(excluded.project_id, project_id),
                             bare_entity = excluded.bare_entity,
-                            embedding_model_version = excluded.embedding_model_version,
-                            embedding = excluded.embedding,
-                            use_count = excluded.use_count,
-                            deep_use_count = excluded.deep_use_count,
-                            last_use_ts = excluded.last_use_ts,
+                            embedding_model_version = CASE WHEN excluded.embedding IS NULL
+                                THEN embedding_model_version ELSE excluded.embedding_model_version END,
+                            embedding = COALESCE(excluded.embedding, embedding),
+                            use_count = MAX(excluded.use_count, COALESCE(use_count, 0)),
+                            deep_use_count = MAX(excluded.deep_use_count, COALESCE(deep_use_count, 0)),
+                            last_use_ts = COALESCE(MAX(excluded.last_use_ts, last_use_ts),
+                                                   excluded.last_use_ts, last_use_ts),
                             implicit_score = excluded.implicit_score,
                             resolution = excluded.resolution,
                             intensity = excluded.intensity,
@@ -1289,9 +1224,14 @@ class DatabaseManager:
                         for p in precision_items:
                             await self.db.execute(
                                 """
-                                INSERT OR IGNORE INTO precision_log
+                                INSERT INTO precision_log
                                 (precision_id, session_id, type, value, context_tag, importance, created_at)
                                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                                ON CONFLICT(precision_id) DO UPDATE SET
+                                    value = excluded.value,
+                                    importance = excluded.importance,
+                                    created_at = excluded.created_at
+                                WHERE value IS NOT excluded.value
                                 """,
                                 (
                                     p.get("id", f"{session.session_id}_{p.get('type', 'item')}"),
@@ -1316,8 +1256,8 @@ class DatabaseManager:
                     await self.db.execute(
                         """
                         INSERT INTO content_versions 
-                        (content_id, version, content_hash, content_raw, content_diff, content_tags, why_changed, embedding, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (content_id, version, content_hash, content_raw, content_diff, content_tags, why_changed, embedding, created_at, status)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             item["content_id"],
@@ -1328,7 +1268,8 @@ class DatabaseManager:
                             json.dumps(item["content_tags"]),
                             item["why_changed"],
                             item["embedding"],
-                            item["created_at"]
+                            item["created_at"],
+                            item.get("status", "active"),
                         )
                     )
 
@@ -1339,11 +1280,20 @@ class DatabaseManager:
                         (item.session_id, item.role, item.text),
                     )
 
-            except aiosqlite.Error as e:
-                logger.error(f"SQLite error flushing batch item: {e}", exc_info=True)
+            except Exception as e:
+                # One bad item must not block the others or be retried forever.
+                logger.error(
+                    f"Item NOT persisted ({type(item).__name__}): {type(e).__name__}: {e}",
+                    exc_info=True,
+                )
+                if self.ctx is not None:
+                    self.ctx.metrics["dropped_items"] = self.ctx.metrics.get("dropped_items", 0) + 1
 
-        await self.db.commit()
-
+        try:
+            await self.db.commit()
+        except aiosqlite.Error:
+            await self.db.rollback()  # the caller retries the whole batch
+            raise
 
         # Log storage flush (v1.0 spec — Point #15)
         if self.ctx is not None:
@@ -1378,6 +1328,7 @@ class DatabaseManager:
 
     async def load_session_steps(self, session_id: str) -> list[dict]:
         results = []
+        broken_tags = 0
         try:
             async with self.db.execute(
                 """SELECT session_id, msg_index, ts, importance, tags, outcome, processed
@@ -1391,8 +1342,8 @@ class DatabaseManager:
                     try:
                         if row[4]:
                             tags = json.loads(row[4])
-                    except Exception:
-                        pass
+                    except (ValueError, TypeError):
+                        broken_tags += 1
                     results.append({
                         "session_id": row[0],
                         "msg_index": row[1],
@@ -1404,6 +1355,11 @@ class DatabaseManager:
                     })
         except Exception as e:
             logger.error(f"load_session_steps failed: {e}")
+        if broken_tags:
+            logger.warning(
+                "Unreadable tags in %d step(s) of session %s, loaded without tags",
+                broken_tags, session_id,
+            )
         return results
 
     async def save_chunk_vectors(
@@ -1423,7 +1379,7 @@ class DatabaseManager:
             )
             if vectors:
                 now = int(time.time())
-                version = model_version or self._resolve_embedding_model_key(self.config)
+                version = model_version or self._embedding_model_key
                 await self.db.executemany(
                     """INSERT INTO session_chunk_vectors
                        (session_id, chunk_index, vec, dim, model_version, ts)

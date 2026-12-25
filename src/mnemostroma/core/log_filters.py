@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 _dropped = 0
 
@@ -48,6 +49,25 @@ class SuppressCancelledShutdown(logging.Filter):
         return False
 
 
+_SECRET_PARAM = re.compile(r"(?i)([?&](?:token|api_key|secret|code|code_verifier|client_secret)=)[^&\s\"']+")
+
+
+def redact_query_secrets(text: str) -> str:
+    """Mask credential values carried in a URL query string."""
+    return _SECRET_PARAM.sub(r"\1***", text)
+
+
+class RedactQuerySecrets(logging.Filter):
+    """Mask credentials in uvicorn access records before they are formatted."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                redact_query_secrets(a) if isinstance(a, str) else a for a in record.args
+            )
+        return True
+
+
 def quiet_uvicorn_shutdown() -> None:
     """Идемпотентно гасит шум CancelledError в логах uvicorn.
 
@@ -65,6 +85,13 @@ def quiet_uvicorn_shutdown() -> None:
         uvicorn_logging.setdefault("filters", {})["mnemo_cancel_shutdown"] = {
             "()": SuppressCancelledShutdown
         }
+        uvicorn_logging["filters"]["mnemo_redact_query"] = {"()": RedactQuerySecrets}
+        access_cfg = uvicorn_logging.get("loggers", {}).get("uvicorn.access")
+        if access_cfg is not None:
+            access_filters = access_cfg.setdefault("filters", [])
+            if "mnemo_redact_query" not in access_filters:
+                access_filters.append("mnemo_redact_query")
+
         for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
             logger_cfg = uvicorn_logging.get("loggers", {}).get(name)
             if logger_cfg is not None:
@@ -76,6 +103,9 @@ def quiet_uvicorn_shutdown() -> None:
 
 
 def _attach_direct() -> None:
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, RedactQuerySecrets) for f in access.filters):
+        access.addFilter(RedactQuerySecrets())
     logger = logging.getLogger("uvicorn.error")
     if not any(isinstance(f, SuppressCancelledShutdown) for f in logger.filters):
         logger.addFilter(SuppressCancelledShutdown())

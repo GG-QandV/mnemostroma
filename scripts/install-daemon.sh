@@ -114,8 +114,14 @@ fi
 GUARD_BLOCK_START="# MNEMOSTROMA_START"
 GUARD_BLOCK_END="# MNEMOSTROMA_END"
 
-# Remove old block
-if grep -q "$GUARD_BLOCK_START" "$SHELL_RC"; then
+# Remove old block. Require both markers: a range delete without the END
+# marker would delete to the end of the file.
+if grep -qF "$GUARD_BLOCK_START" "$SHELL_RC" 2>/dev/null || grep -qF "$GUARD_BLOCK_END" "$SHELL_RC" 2>/dev/null; then
+    if ! grep -qF "$GUARD_BLOCK_START" "$SHELL_RC" || ! grep -qF "$GUARD_BLOCK_END" "$SHELL_RC"; then
+        echo "❌ $SHELL_RC contains only one MNEMOSTROMA marker; refusing to edit it. Fix or remove the marker manually."
+        exit 1
+    fi
+    cp "$SHELL_RC" "$SHELL_RC.bak.$(date +%Y%m%d%H%M%S)"
     sed -i "/$GUARD_BLOCK_START/,/$GUARD_BLOCK_END/d" "$SHELL_RC"
 fi
 

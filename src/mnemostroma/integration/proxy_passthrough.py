@@ -23,6 +23,7 @@ from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
+from ..core.tasks import spawn
 from .mcp_stdio_adapter import _ipc_call
 
 logger = logging.getLogger("mnemostroma.passthrough")
@@ -222,7 +223,7 @@ async def _respond_with(
                     if is_messages:
                         buf.append(_extract_sse_text(chunk))
                 if is_messages and buf:
-                    asyncio.create_task(_observe("".join(buf)))
+                    spawn(_observe("".join(buf)), "passthrough_observe")
             finally:
                 await upstream_resp.aclose()
                 await client.aclose()
@@ -240,9 +241,9 @@ async def _respond_with(
         try:
             payload = json.loads(raw)
             text = (payload.get("content") or [{}])[0].get("text", "")
-            asyncio.create_task(_observe(text))
-        except Exception:
-            pass
+            spawn(_observe(text), "passthrough_observe")
+        except Exception as e:
+            logger.warning("Reply not remembered: unexpected format (%r)", e)
     return Response(
         content=raw,
         status_code=upstream_resp.status_code,
@@ -332,7 +333,7 @@ async def handle_request(request: Request) -> Response:
 
 async def handle_health(request: Request) -> Response:
     return Response(
-        content=json.dumps({"status": "ok", "metrics": _metrics}).encode(),
+        content=b'{"status":"ok"}',
         media_type="application/json",
     )
 

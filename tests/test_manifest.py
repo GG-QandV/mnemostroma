@@ -10,6 +10,9 @@ sys.path.append(str(Path(__file__).parent.parent / "src"))
 
 from mnemostroma.conductor import Conductor
 from mnemostroma.config import Config
+from model_paths import MODELS_DIR
+
+_EMBEDDER_MODEL = MODELS_DIR / "multilingual-e5-small/onnx/model_int8.onnx"
 
 class TestMnemostromaManifest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -34,6 +37,10 @@ class TestMnemostromaManifest(unittest.IsolatedAsyncioTestCase):
         # Test 3: Check tokenizer path correction
         self.assertTrue(embedder_def.tokenizer_path.endswith("tokenizer.json"))
 
+    @unittest.skipUnless(
+        _EMBEDDER_MODEL.exists(),
+        "Model files not present — run: mnemostroma install-models",
+    )
     async def test_conductor_start_no_crash(self):
         """Verify that Conductor starts without 'Is a directory' error."""
         # We use a temporary DB for testing bootstrap

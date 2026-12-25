@@ -104,4 +104,4 @@ async def test_ipc_fallback_to_tcp_on_old_windows(monkeypatch):
     
     res = await safe_ipc_call("test_tool", {"arg": 1})
     assert res == "fallback_ok"
-    mock_open_conn.assert_called_once_with("127.0.0.1", 8767)
+    mock_open_conn.assert_called_once_with("127.0.0.1", 8761, limit=16777216)

@@ -7,18 +7,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ...models.embedding_utils import MAX_CHUNKS_PER_SESSION, embed_session_text  # noqa: F401
 from .base import PipelineContext
 
 if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger("mnemostroma.observer.steps.embed")
-
-
-# A paste of a whole file can be arbitrarily long, and every chunk costs one encoder
-# pass in the observer's hot path. The cap bounds that work; hitting it is logged with
-# the numbers, because silently dropping the tail is the defect this whole step fixes.
-MAX_CHUNKS_PER_SESSION = 32
 
 
 class EmbedStep:
@@ -39,38 +34,15 @@ class EmbedStep:
 
         embedder = pctx.ctx.models.embedder
         try:
-            from ...models.embedding_utils import chunk_content
-
-            chunks = chunk_content(
-                stripped, "text", tokenizer=getattr(embedder, "tokenizer", None)
-            )
-
-            if len(chunks) > MAX_CHUNKS_PER_SESSION:
+            vec, chunk_vectors, dropped = await embed_session_text(embedder, stripped)
+            if dropped:
                 logger.warning(
-                    "observer: text yields %d chunks, keeping %d — tail not indexed",
-                    len(chunks), MAX_CHUNKS_PER_SESSION,
+                    "observer: text too long, %d last chunks not indexed", dropped
                 )
                 pctx.ctx.metrics["chunk_cap_hits"] = (
                     pctx.ctx.metrics.get("chunk_cap_hits", 0) + 1
                 )
-                chunks = chunks[:MAX_CHUNKS_PER_SESSION]
-
-            if len(chunks) <= 1:
-                # Short text: one pass, exactly as before. No chunk vectors — they
-                # would duplicate the session vector and double the index for nothing.
-                raw = await embedder.aencode(stripped)
-                vec = np.array(raw, dtype=np.float32).flatten()
-            else:
-                chunk_vectors = []
-                for chunk in chunks:
-                    raw = await embedder.aencode(chunk)
-                    chunk_vectors.append(np.array(raw, dtype=np.float32).flatten())
-
-                # The session vector keeps its old meaning — the aggregate — so
-                # continuation, conflict and scoring see what they saw before.
-                stacked = np.mean(chunk_vectors, axis=0)
-                norm = np.linalg.norm(stacked)
-                vec = stacked / norm if norm > 1e-9 else stacked
+            if chunk_vectors:
                 pctx.metadata["chunk_vectors_f32"] = chunk_vectors
 
             # USER: "embedding: bytes | None" in PipelineContext

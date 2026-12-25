@@ -27,6 +27,7 @@ from mnemostroma.memory.session_index import SessionBrief
 from mnemostroma.observer.filter import deterministic_filter
 from mnemostroma.memory.scoring import calculate_score
 from mnemostroma.memory.dissolver import Dissolver, can_evict
+from mnemostroma.storage.log_writer import log_event, LogWriter
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -95,29 +96,62 @@ def ctx_with_sessions(mock_ctx: SystemContext) -> SystemContext:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("text,expected", [
-    ("Установить PostgreSQL", "important"),
-    ("Запретить JWT", "principle"),
+    ("Никогда не хранить JWT в localStorage", "principle"),
+    ("Запретить JWT", "critical"),
     ("Записать в журнал", "background"),
-    ("Выбрать архитектуру микросервисов", "critical"),
     ("Простое сообщение", "background"),
+    ("https://mnemostroma.ai/docs", "important"),   # structural signal, any language
 ])
 def test_filter_importance_classification(text: str, expected: str):
-    assert deterministic_filter(text) == expected
+    """deterministic_filter returns a verdict dict, not a bare importance string."""
+    assert deterministic_filter(text)["importance"] == expected
+
+
+def test_filter_verdict_keys():
+    """The dict is the contract — a missing key would surface as a silent None."""
+    verdict = deterministic_filter("Запретить JWT в localStorage")
+    assert set(verdict) == {
+        "importance", "conflict", "precision_items",
+        "needs_ner", "urgency", "deadline_val",
+    }
 
 
 # ---------------------------------------------------------------------------
 # BT-02: Scoring — relevance, importance, temporal components
 # ---------------------------------------------------------------------------
 
-def test_scoring_components():
-    from mnemostroma.memory.scoring import ScoringComponents
-    # Mock data
+def test_scoring_components(mock_ctx: SystemContext):
+    """Retention score: age, importance, feedback and usage — no query relevance.
+
+    It is a global memory value used by the Dissolver, not a search ranking.
+    """
+    from mnemostroma.memory.scoring import calculate_retention_score, get_importance_weight
+
     now = int(time.time())
-    five_min_ago = now - 300
-    # relevance 0.8, importance critical (1.0), temporal fresh (5 min ago -> ~1.0)
-    comps = ScoringComponents(relevance=0.8, importance=1.0, temporal=1.0)
-    assert abs(comps.final_score - 0.8*0.5 + 1.0*0.3 + 1.0*0.2) < 1e-9  # weights from config? Actually compute uses config weights.
-    # We'll just test that the function works; actual formula tested elsewhere.
+
+    def score(**kw):
+        base = dict(created_at=now, importance="background", implicit_score=0.5, ctx=mock_ctx)
+        return calculate_retention_score(**{**base, **kw})
+
+    baseline = score()
+
+    # Each component moves the score in its own direction.
+    assert score(importance="critical") > baseline
+    assert score(implicit_score=1.0) > baseline
+    assert score(use_count=10) > baseline
+    assert score(created_at=now - 365 * 86400) < baseline
+
+    # Importance is ordered, not an opaque label.
+    assert get_importance_weight("critical", mock_ctx) > get_importance_weight("background", mock_ctx)
+
+    # Weights are the documented ones: age .35, importance .30, feedback .20, usage .15.
+    import math
+    expected = (
+        0.35 * 1.0
+        + 0.30 * get_importance_weight("background", mock_ctx)
+        + 0.20 * 0.5
+    )
+    assert abs(baseline - expected) < 0.01, f"{baseline} vs {expected}"
 
 
 # ---------------------------------------------------------------------------
@@ -126,11 +160,21 @@ def test_scoring_components():
 
 @pytest.mark.asyncio
 async def test_dissolver_eviction_on_ram_soft_limit(mock_ctx: SystemContext):
+    """Count rule: past 80% of the window, the Dissolver trims back to ~70%.
+
+    check_and_evict returns nothing — the observable effect is the RAM index.
+    """
     from mnemostroma.memory.dissolver import Dissolver
-    # Set a tiny RAM limit to force eviction
-    mock_ctx.config.memory.ram_soft_limit_mb = 1  # 1 MB
+
+    # Config is frozen, and the limits live under `resources`, not `memory`.
+    mock_ctx.config = dataclasses.replace(
+        mock_ctx.config,
+        resources=dataclasses.replace(
+            mock_ctx.config.resources, session_window_size=10, ram_soft_limit_mb=1,
+        ),
+    )
     dissolver = Dissolver(mock_ctx)
-    # Add many sessions to exceed limit
+
     now = int(time.time())
     for i in range(20):
         sb = SessionBrief(
@@ -145,12 +189,14 @@ async def test_dissolver_eviction_on_ram_soft_limit(mock_ctx: SystemContext):
         mock_ctx.ram_index[sb.session_id] = sb
         mock_ctx.id_to_sid[id(sb)] = sb.session_id
         mock_ctx.sid_to_id[sb.session_id] = id(sb)
-    # Run dissolver
-    removed = await dissolver.check_and_evict()
-    # Should have removed some
-    assert len(removed) > 0
-    # Ensure remaining count is under limit (approx)
-    # Not exact due to overhead, but we trust.
+
+    await dissolver.check_and_evict()
+
+    assert len(mock_ctx.ram_index) < 20, "nothing was evicted"
+    assert len(mock_ctx.ram_index) <= 13          # 20 - int(20 - 10*0.7) = 13
+    # Label maps must shrink with it, or search returns vectors of evicted sessions.
+    assert len(mock_ctx.sid_to_id) == len(mock_ctx.ram_index)
+    assert len(mock_ctx.id_to_sid) == len(mock_ctx.ram_index)
 
 
 # ---------------------------------------------------------------------------
@@ -159,11 +205,16 @@ async def test_dissolver_eviction_on_ram_soft_limit(mock_ctx: SystemContext):
 
 @pytest.mark.asyncio
 async def test_persistence_wal_checkpoint(tmp_path):
-    from mnemostroma.storage.sqlite import SQLiteStorage
+    """A queued session survives a flush and a reopen of the file."""
+    from mnemostroma.storage.sqlite import DatabaseManager, init_db
+
     db_path = tmp_path / "test.db"
-    storage = await SQLiteStorage.create(db_path)
-    # Write a session
-    await storage.write_session(SessionBrief(
+    config = Config.load(PROJECT_ROOT / "config.json")
+
+    db = await init_db(db_path, config)
+    manager = DatabaseManager(db, config)
+    await manager.start()
+    manager.queue_write(SessionBrief(
         session_id="s1",
         brief="Test",
         tags=[],
@@ -171,15 +222,20 @@ async def test_persistence_wal_checkpoint(tmp_path):
         score=0.9,
         resolution=1.0,
         created_at=int(time.time()),
+        embedding=np.ones(384, dtype=np.float16),
     ))
-    # Force checkpoint
-    await storage.checkpoint()
-    # Re-open
-    storage2 = await SQLiteStorage.open(db_path)
-    rows = await storage2.list_sessions(limit=1)
-    assert len(rows) == 1
-    assert rows[0].brief == "Test"
-    await storage2.close()
+    await manager.flush()
+    await manager.stop()
+    await db.close()
+
+    # Reopen the file: WAL content must be readable by a fresh connection.
+    db2 = await init_db(db_path, config)
+    manager2 = DatabaseManager(db2, config)
+    row = await manager2.get_session_by_id("s1")
+    assert row is not None
+    assert row.brief == "Test"
+    assert row.importance == "critical"
+    await db2.close()
 
 
 # ---------------------------------------------------------------------------
@@ -188,21 +244,34 @@ async def test_persistence_wal_checkpoint(tmp_path):
 
 @pytest.mark.asyncio
 async def test_log_event_writes_to_db(tmp_path):
-    db_path = tmp_path / "logs.db"
-    writer = LogWriter(db_path)
-    await writer.start()
-    await writer.stop()
-    # Read back
+    """log_event lands in onnx_logs — this is what tools/logs.py reads back."""
+    import json
+
     import aiosqlite
-    async with aiosqlite.connect(db_path) as db:
-        async with db.execute("SELECT category, action, payload FROM logs ORDER BY id DESC LIMIT 1") as cursor:
+
+    from mnemostroma.storage.log_writer import LogWriter, log_event
+
+    writer = LogWriter(str(tmp_path / "logs.db"))
+    await writer.start()
+
+    ctx = MagicMock()
+    ctx.log_writer = writer
+    ctx.config.logging.mode = "debug"
+
+    await log_event(ctx, "observer.filter", "gate", {"needs_ner": True}, session_id="s1")
+    await writer.stop()
+
+    async with aiosqlite.connect(tmp_path / "logs.db") as db:
+        async with db.execute(
+            "SELECT component, event, data, session_id FROM onnx_logs ORDER BY id DESC LIMIT 1"
+        ) as cursor:
             row = await cursor.fetchone()
-            assert row is not None
-            assert row[0] == "test.category"
-            assert row[1] == "test.action"
-            import json
-            payload = json.loads(row[2])
-            assert payload["key"] == "value"
+
+    assert row is not None, "log_event wrote nothing"
+    assert row[0] == "observer.filter"
+    assert row[1] == "gate"
+    assert json.loads(row[2])["needs_ner"] is True
+    assert row[3] == "s1"
 
 
 # ---------------------------------------------------------------------------
@@ -337,20 +406,36 @@ async def test_current_intent_vector_passthrough(mock_ctx: SystemContext):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_memory_hnsw_insert_and_search(mock_ctx: SystemContext):
-    from mnemostroma.memory.hnsw import HNSW
+def test_memory_index_insert_and_search():
+    """MatrixSearch replaced hnswlib: cosine distance, sync API, integer labels."""
+    from mnemostroma.memory.hnsw import MatrixSearch
+
     dim = 128
-    index = HNSW(space='l2', dim=dim, max_elements=1000)
-    # Insert vectors
-    vectors = [np.random.rand(delta).astype(np.float32) for delta in [dim]*5]
+    index = MatrixSearch(dim=dim, max_elements=1000)
+
+    rng = np.random.default_rng(42)
+    vectors = [rng.random(dim).astype(np.float32) for _ in range(5)]
     ids = list(range(5))
-    for i, v in enumerate(vectors):
-        await index.add(v, ids[i])
-    # Search
-    query = np.random.rand(d).astype(np.float32)
-    labels, distances = await index.knn_query(query.reshape(1, -1), k=3)
-    assert len(labels[0]) == 3
-    assert all(l in ids for l in labels[0])
+    index.add_items(vectors, ids)
+    assert index.get_current_count() == 5
+
+    # Querying with a stored vector must return that vector first, at distance ~0.
+    labels, distances = index.knn_query(vectors[3], k=3)
+    assert len(labels) == 3
+    assert labels[0] == 3
+    assert distances[0] < 1e-5
+    assert all(label in ids for label in labels)
+
+
+def test_memory_index_clear_drops_everything():
+    """Eviction rebuilds the index — a stale vector would surface an evicted session."""
+    from mnemostroma.memory.hnsw import MatrixSearch
+
+    index = MatrixSearch(dim=8)
+    index.add_items([np.ones(8, dtype=np.float32)], [1])
+    index.clear()
+    assert index.get_current_count() == 0
+    assert index.knn_query(np.ones(8, dtype=np.float32), k=1) == ([], [])
 
 
 # ---------------------------------------------------------------------------
@@ -358,36 +443,69 @@ async def test_memory_hnsw_insert_and_search(mock_ctx: SystemContext):
 # ---------------------------------------------------------------------------
 
 def test_config_loads_and_validates():
-    cfg = Config.load(Path(__file__).parent.parent / "config.json")
-    assert cfg.version == "2.4.0"
-    assert isinstance(cfg.resources, dict)
-    assert isinstance(cfg.tuner, dict)
-    # Ensure required sections exist
-    assert "memory" in cfg.__dict__
-    assert "feedback" in cfg.__dict__
+    """The shipped config.json must load into the current dataclass tree."""
+    cfg = Config.load(PROJECT_ROOT / "config.json")
+
+    # Sections the pipeline reads on every observation.
+    assert cfg.resources.session_window_size > 0
+    assert cfg.resources.ram_soft_limit_mb > 0
+    assert 0.0 < cfg.observer.ner_call_rate_target <= 1.0
+    assert cfg.search.pipeline_width >= 1
+    assert cfg.tuner.conflict_min_age_sec >= 0
+
+    # Score weights are a distribution: the formula assumes they sum to one.
+    weights = (
+        cfg.score.weight_relevance + cfg.score.weight_importance + cfg.score.weight_temporal
+    )
+    search_weights = (
+        cfg.score.weight_relevance_search
+        + cfg.score.weight_importance_search
+        + cfg.score.weight_temporal_search
+    )
+    assert abs(search_weights - 1.0) < 1e-6, f"search weights sum to {search_weights}"
+    assert abs(weights - 1.0) < 1e-6, f"score weights sum to {weights}"
 
 
 # ---------------------------------------------------------------------------
 # BT-09: CLI — command dispatch and help
 # ---------------------------------------------------------------------------
 
-def test_cli_help(capsys):
+def test_cli_help(capsys, monkeypatch):
+    """main() takes no arguments — it parses sys.argv itself."""
     from mnemostroma.__main__ import main
-    with pytest.raises(SystemExit) as exc_info:
-        main(["--help"])
-    assert exc_info.value.code == 0
-    captured = capsys.readouterr()
-    assert "usage:" in captured.out.lower()
+
+    monkeypatch.setattr("sys.argv", ["mnemostroma", "--help"])
+    main()
+    out = capsys.readouterr().out.lower()
+    assert "commands:" in out
+    assert "setup" in out and "status" in out
+
+
+@pytest.mark.parametrize("argv", [[], ["help"], ["-h"], ["--help"]])
+def test_cli_help_flags(capsys, monkeypatch, argv):
+    """All four spellings print the same help; argparse must not exit 2 on any."""
+    from mnemostroma.__main__ import main
+
+    monkeypatch.setattr("sys.argv", ["mnemostroma", *argv])
+    main()
+    assert "commands:" in capsys.readouterr().out.lower()
 
 
 # ---------------------------------------------------------------------------
 # BT-10: Extension — browser extension messages (stub)
 # ---------------------------------------------------------------------------
 
-def test_extension_message_schema():
-    # Just ensure the schema file exists
-    schema_path = PROJECT_ROOT / "extension" / "schema.json"
-    assert schema_path.exists()
+def test_extension_manifest_is_shippable():
+    """The extension ships inside the package (cli/commands.py copies it on install)."""
+    import json
+
+    manifest_path = PROJECT_ROOT / "src" / "mnemostroma" / "extension" / "manifest.json"
+    assert manifest_path.exists(), "extension manifest missing from the package"
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["manifest_version"] == 3
+    assert manifest["name"] and manifest["version"]
+    assert "permissions" in manifest
 
 
 # ---------------------------------------------------------------------------
@@ -395,17 +513,40 @@ def test_extension_message_schema():
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_install_models_tmp(tmp_path, monkeypatch):
-    from mnemostroma.cli.commands import install_models
-    # Monkey-patch download to avoid network
-    async def fake_download(url, dest):
-        dest.write_text("fake")
-    monkeypatch.setattr("mnemostroma.cli.commands.download_file", fake_download)
-    # Run with a temporary models dir
+def test_models_completeness_check(tmp_path):
+    """_models_complete gates the daemon start — it must name what is missing."""
+    import json
+
+    from mnemostroma.cli.commands import _models_complete
+
+    manifest_path = tmp_path / "models_manifest.json"
     models_dir = tmp_path / "models"
-    await install_models(models_dir=str(models_dir), force=False)
-    # Should have created manifest
-    assert (models_dir / "manifest.json").exists()
+    (models_dir / "embedder").mkdir(parents=True)
+
+    manifest_path.write_text(json.dumps({
+        "download_bundles": {
+            "embedder": {
+                "local_dir": "models/embedder",
+                "files": ["model.onnx", "tokenizer.json"],
+            },
+        },
+    }), encoding="utf-8")
+
+    ok, missing = _models_complete(manifest_path, models_dir)
+    assert ok is False
+    assert sorted(missing) == ["embedder/model.onnx", "embedder/tokenizer.json"]
+
+    for name in ("model.onnx", "tokenizer.json"):
+        (models_dir / "embedder" / name).write_text("x")
+    assert _models_complete(manifest_path, models_dir) == (True, [])
+
+
+def test_models_completeness_without_manifest(tmp_path):
+    """A missing manifest is reported, not raised: setup must be able to explain itself."""
+    from mnemostroma.cli.commands import _models_complete
+
+    ok, missing = _models_complete(tmp_path / "nope.json", tmp_path)
+    assert ok is False and missing
 
 
 # ---------------------------------------------------------------------------
@@ -421,12 +562,34 @@ def test_tls_certificate_generation_skip_if_no_openssl():
 # ---------------------------------------------------------------------------
 
 def test_service_template_render():
-    from mnemostroma.service_templates.linux.mnemostroma_daemon_service import render
-    content = render(user="gg", working_dir="/home/gg", exec_path="/usr/local/bin/mnemostroma")
-    assert "[Unit]" in content
+    """Units are shipped as files and templated by substitution, not by a render().
+
+    %VENV_BIN% and %MNEMOSTROMA_DIR% are ours to substitute; %h stays for systemd.
+    """
+    units_dir = PROJECT_ROOT / "src" / "mnemostroma" / "service_templates" / "linux"
+    required = [
+        "mnemostroma-daemon.service",
+        "mnemostroma-proxy.service",
+        "mnemostroma-watchdog.service",
+        "mnemostroma-ui.service",
+        "mnemostroma-tunnel.service",
+        "mnemostroma-tunnel-keepalive.service",
+        "mnemostroma-tunnel-keepalive.timer",
+    ]
+    for name in required:
+        assert (units_dir / name).exists(), f"{name} missing — `mnemostroma service` would skip it"
+
+    content = (units_dir / "mnemostroma-daemon.service").read_text(encoding="utf-8")
+    assert "[Unit]" in content and "[Service]" in content
     assert "ExecStart=" in content
-    assert "User=gg" in content
-    assert "WorkingDirectory=/home/gg" in content
+
+    substituted = content.replace("%VENV_BIN%", "/opt/venv/bin").replace(
+        "%MNEMOSTROMA_DIR%", "/home/u/.mnemostroma"
+    )
+    assert "%VENV_BIN%" not in substituted
+    assert "%MNEMOSTROMA_DIR%" not in substituted
+    # %h is systemd's own — substituting it would break on a renamed home.
+    assert "%h" in substituted
 
 
 # ---------------------------------------------------------------------------
@@ -435,23 +598,48 @@ def test_service_template_render():
 
 @pytest.mark.asyncio
 async def test_mcp_stdio_adapter_handshake():
-    from mnemostroma.integration.mcp_stdio_adapter import MCPStdioAdapter
-    adapter = MCPStdioAdapter()
-    # Not actually connecting; just test instantiation
-    assert adapter is not None
+    """The stdio adapter is a function-level JSON-RPC loop, not a class.
+
+    initialize must answer without touching the daemon: an agent that cannot
+    complete the handshake never gets as far as calling a tool.
+    """
+    from mnemostroma.integration import mcp_stdio_adapter
+
+    response = await mcp_stdio_adapter._handle({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2024-11-05", "capabilities": {}},
+    })
+    assert response is not None
+    assert response["id"] == 1
+    assert "result" in response, response
+    assert "serverInfo" in response["result"]
+
+    # A notification carries no id and must not produce a reply.
+    assert await mcp_stdio_adapter._handle(
+        {"jsonrpc": "2.0", "method": "notifications/initialized"}
+    ) is None
 
 
 # ---------------------------------------------------------------------------
 # BT-15: HTTP Gateway — basic route registration
 # ---------------------------------------------------------------------------
 
-def test_http_gateway_routes_exist():
-    from mnemostroma.integration.http_gateway import create_app
-    app = create_app()
-    # Ensure routes are present
-    routes = {route.path for route in app.routes}
-    assert "/mcp" in routes
-    assert "/sse" in routes
+def test_http_read_adapter_routes_exist():
+    """http_gateway was split into the read adapter and the MCP adapters.
+
+    The read adapter is the one with routes of its own; the MCP transports are
+    covered by tests/test_http_read_adapter.py and the mcp_* suites.
+    """
+    from mnemostroma.integration.http_read_adapter import _READ_TOOLS, make_http_read_app
+
+    assert _READ_TOOLS["ctx/search"] == "ctx_search"
+    assert _READ_TOOLS["ctx/get"] == "ctx_get"
+    # Read-only by construction: no write or observe route may appear here.
+    assert not [t for t in _READ_TOOLS.values() if t.startswith(("observe", "save", "write"))]
+
+    paths = {route.path for route in make_http_read_app().routes}
+    assert "/health" in paths
+    assert "/routes" in paths
 
 
 # ---------------------------------------------------------------------------
@@ -554,27 +742,66 @@ async def test_bt16b_pipeline_width4(mock_ctx: SystemContext) -> None:
 
 @pytest.mark.asyncio
 async def test_bt17_implicit_feedback_advanced(mock_ctx: SystemContext) -> None:
-    """BT-17: Verify IGNORE, USE, and REVISIT signal processing in Feedback Loop v1.5."""
+    """IGNORE, USE and REVISIT move implicit_score; the tracker derives them from calls.
+
+    There is no start()/process_signal() API: signals come from what the agent
+    actually did — a rapid re-query, a get, a mention in the reply.
+    """
     from mnemostroma.feedback.implicit import ImplicitFeedbackTracker
-    from mnemostroma.memory.session_index import SessionBrief
 
-    # 1. Setup session with 0.5 default implicit_score
-    sb = SessionBrief(session_id="s_bt17", brief="Test session", tags=[], importance="background", score=0.5, resolution=1.0, created_at=int(time.time()))
+    sb = SessionBrief(
+        session_id="s_bt17", brief="Test session", tags=[], importance="background",
+        score=0.5, resolution=1.0, created_at=int(time.time()),
+    )
     mock_ctx.ram_index[sb.session_id] = sb
+    baseline = getattr(sb, "implicit_score", 0.5)
+
+    tracker = ImplicitFeedbackTracker(mock_ctx, ignore_window_sec=60, revisit_threshold=3)
+
+    # 1. Two semantic queries inside the window → the first results were IGNORED.
+    await tracker.on_semantic_query(["s_bt17"])
+    await tracker.on_semantic_query(["s_other"])
+    assert sb.implicit_score < baseline, "IGNORE did not lower the score"
+
+    # 2. An explicit get is a USE: score recovers and use_count grows.
+    after_ignore = sb.implicit_score
+    await tracker.on_get("s_bt17")
+    assert sb.implicit_score > after_ignore
+    assert sb.use_count == 1
+
+    # 3. Retrieved again up to the threshold → REVISIT, weighted above USE.
+    await tracker.on_get("s_bt17")
+    before_revisit = sb.implicit_score
+    await tracker.on_get("s_bt17")          # third retrieval → REVISIT
+    assert sb.implicit_score > before_revisit
+    assert sb.use_count == 3
+
+
+@pytest.mark.asyncio
+async def test_bt17_response_mention_is_use_but_silence_is_not(mock_ctx: SystemContext) -> None:
+    """Brevity is not evidence of non-use: unmentioned sessions get no IGNORE."""
+    from mnemostroma.feedback.implicit import ImplicitFeedbackTracker
+
+    now = int(time.time())
+    for sid in ("s_used", "s_quiet"):
+        mock_ctx.ram_index[sid] = SessionBrief(
+            session_id=sid, brief=sid, tags=[], importance="background",
+            score=0.5, resolution=1.0, created_at=now,
+        )
     tracker = ImplicitFeedbackTracker(mock_ctx)
-    await tracker.start()
 
-    # 2. Send IGNORE signal (should decrease score)
-    await tracker.process_signal("IGNORE", session_id="s_bt17")
-    updated = mock_ctx.ram_index[sb.session_id]
-    assert updated.score < 0.5  # decreased
+    await tracker.on_response("as decided in s_used, we keep it", ["s_used", "s_quiet"])
 
-    # 3. Send USE signal (should increase)
-    await tracker.process_signal("USE", session_id="s_bt17")
-    updated = mock_ctx.ram_index[sb.session_id]
-    assert updated.score > 0.5  # increased
+    assert mock_ctx.ram_index["s_used"].use_count == 1
+    assert getattr(mock_ctx.ram_index["s_quiet"], "use_count", 0) == 0
+    assert mock_ctx.ram_index["s_quiet"].implicit_score == 0.5
 
-    # 4. Send REVISIT signal (should increase more)
-    await tracker.process_signal("REVISIT", session_id="s_bt17")
-    updated = mock_ctx.ram_index[sb.session_id]
-    assert updated.score > 0.5  # increased
+
+def test_bt17_reset_session_clears_history(mock_ctx: SystemContext) -> None:
+    """REVISIT counts retrievals within one working session, not across turns."""
+    from mnemostroma.feedback.implicit import ImplicitFeedbackTracker
+
+    tracker = ImplicitFeedbackTracker(mock_ctx)
+    tracker._retrieval_history["s"] = [1.0, 2.0]
+    tracker.reset_session()
+    assert tracker._retrieval_history == {}

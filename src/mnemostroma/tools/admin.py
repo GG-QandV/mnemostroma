@@ -11,8 +11,9 @@ from typing import Any
 import numpy as np
 
 from ..core import SystemContext
+from ..core.redact import mask_secrets
 from ..memory.growth_forecast import GrowthForecast
-from ..memory.session_index import SessionBrief
+from ..memory.session_index import SessionBrief, embedding_model_key
 
 logger = logging.getLogger("mnemostroma.tools.admin")
 
@@ -273,8 +274,10 @@ async def ctx_pulse(ctx: SystemContext) -> dict[str, Any]:
     try:
         import psutil
         ram_mb = round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
-    except Exception:
-        pass
+    except ImportError as e:
+        logger.debug("psutil unavailable, ram_mb will be 0: %s", e)
+    except (psutil.Error, RuntimeError) as e:
+        logger.debug("failed to read RSS, ram_mb will be 0: %s", e)
 
     # RAM budget from config (источник правды — ResourcesConfig.ram_budget_mb)
     budget_mb = float(ctx.config.resources.ram_budget_mb)
@@ -325,7 +328,7 @@ def _append_bridge(ctx: SystemContext, handoff: dict[str, Any]) -> str:
         **handoff,
     }
     with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(line, ensure_ascii=False) + "\n")
+        f.write(mask_secrets(json.dumps(line, ensure_ascii=False)) + "\n")
     return str(path)
 
 
@@ -364,7 +367,7 @@ async def _index_handoff(ctx: SystemContext, handoff: dict[str, Any]) -> str | N
         logger.warning("ctx_bridge handoff not indexed: no embedder/session_index")
         return None
 
-    text = _handoff_text(handoff)
+    text = mask_secrets(_handoff_text(handoff))
     try:
         raw = await embedder.aencode(text)
     except Exception as e:
@@ -375,14 +378,14 @@ async def _index_handoff(ctx: SystemContext, handoff: dict[str, Any]) -> str | N
     session_id = f"bridge-{int(time.time())}-{uuid.uuid4().hex[:8]}"
     sb = SessionBrief(
         session_id=session_id,
-        brief=(f"handoff: {handoff['next_step']}".rstrip() or "handoff")[:50],
+        brief=mask_secrets(f"handoff: {handoff['next_step']}".rstrip() or "handoff")[:50],
         tags=["handoff", "bridge"],
         importance="critical",
         score=0.85,
         resolution=1.0,
         created_at=int(time.time()),
         embedding=vec,
-        embedding_model_version="multilingual-e5-small",
+        embedding_model_version=embedding_model_key(ctx.config),
         content_full=text,
         event_role="agent",
         session_type="context",

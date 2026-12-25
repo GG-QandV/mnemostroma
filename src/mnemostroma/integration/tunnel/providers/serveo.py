@@ -26,6 +26,14 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from ..state import (
+    is_own_adapter,
+    is_own_ssh,
+    recorded_process,
+    remove_pid_record,
+    write_pid_record,
+)
+
 logger = logging.getLogger("mnemostroma.tunnel.providers.serveo")
 
 SERVEO_HOST = "serveo.net"
@@ -163,45 +171,53 @@ def _load_saved_proc() -> Any:
         return None
     try:
         import psutil
-        pid = int(pid_file.read_text(encoding="utf-8").strip())
-        if psutil.pid_exists(pid):
-            proc = psutil.Process(pid)
-            name = proc.name().lower()
-            cmdline = proc.cmdline()
-            is_valid = (
-                "ssh" in name
-                or "autossh" in name
-                or any("serveo.net" in c for c in cmdline)
-            )
-            if is_valid:
-                class _RestoredProc:
-                    def __init__(self, pid):
-                        self.pid = pid
-                    def poll(self):
-                        import psutil
-                        return None if psutil.pid_exists(self.pid) else 0
-                    def terminate(self):
-                        import psutil
-                        with contextlib.suppress(Exception):
-                            psutil.Process(self.pid).terminate()
-                    def kill(self):
-                        import psutil
-                        with contextlib.suppress(Exception):
-                            psutil.Process(self.pid).kill()
-                    def wait(self, timeout=None):
-                        import psutil
-                        with contextlib.suppress(Exception):
-                            psutil.Process(self.pid).wait(timeout)
-                    def send_signal(self, sig):
-                        import psutil
-                        with contextlib.suppress(Exception):
-                            psutil.Process(self.pid).send_signal(sig)
-                return _RestoredProc(pid)
-    except Exception:
-        pass
+    except ImportError as e:
+        logger.warning("psutil unavailable, cannot restore saved serveo process: %s", e)
+        with contextlib.suppress(OSError):
+            pid_file.unlink(missing_ok=True)
+        return None
+    try:
+        int(pid_file.read_text(encoding="utf-8").strip())
+        proc = recorded_process(pid_file, is_own_ssh)
+        if proc is not None and is_own_ssh(proc):
+            return _RestoredProc(proc)
+        if proc is not None or recorded_process(pid_file, is_own_adapter) is not None:
+            return None  # the file holds the adapter's pid: not ours to discard
+    except (OSError, ValueError, psutil.Error) as e:
+        logger.warning("discarding saved serveo pid file %s: %s", pid_file, e)
     with contextlib.suppress(Exception):
-        pid_file.unlink(missing_ok=True)
+        remove_pid_record(pid_file)
     return None
+
+
+class _RestoredProc:
+    """Popen-like handle of a tunnel started by an earlier run.
+
+    psutil refuses to signal a pid that was reused after this object was made.
+    """
+
+    def __init__(self, proc):
+        self._proc = proc
+        self.pid = proc.pid
+
+    def poll(self):
+        return None if self._proc.is_running() else 0
+
+    def terminate(self):
+        with contextlib.suppress(Exception):
+            self._proc.terminate()
+
+    def kill(self):
+        with contextlib.suppress(Exception):
+            self._proc.kill()
+
+    def wait(self, timeout=None):
+        with contextlib.suppress(Exception):
+            self._proc.wait(timeout)
+
+    def send_signal(self, sig):
+        with contextlib.suppress(Exception):
+            self._proc.send_signal(sig)
 
 
 class ServeoTunnelManager:
@@ -256,31 +272,18 @@ class ServeoTunnelManager:
 
     def _tunnel_loop(self, info: dict) -> None:
         attempt = 0
-        tried_443 = False
+        port = SERVEO_PORT_22
 
         while not self._stop_event.is_set():
             kwargs: dict[str, Any] = {}
             if sys.platform == "win32":
                 kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
 
-            cmd = info["cmd"]
-
-            # Если порт 22 не отвечает — fallback на 443
-            if attempt >= 2 and not tried_443:
-                logger.info("Port 22 unreachable, falling back to port 443")
-                if info["autossh"]:
-                    cmd = build_autossh_cmd(
-                        self.resolver.port,
-                        self.resolver.subdomain,
-                        ssh_port=SERVEO_PORT_443,
-                    )
-                else:
-                    cmd = build_ssh_cmd(
-                        self.resolver.port,
-                        self.resolver.subdomain,
-                        ssh_port=SERVEO_PORT_443,
-                    )
-                tried_443 = True
+            if port == SERVEO_PORT_22:
+                cmd = info["cmd"]
+            else:
+                build = build_autossh_cmd if info["autossh"] else build_ssh_cmd
+                cmd = build(self.resolver.port, self.resolver.subdomain, ssh_port=port)
 
             proc = subprocess.Popen(
                 _build_cmd_args(cmd),
@@ -296,9 +299,9 @@ class ServeoTunnelManager:
             try:
                 pid_file = Path.home() / ".mnemostroma" / "serveo_tunnel.pid"
                 pid_file.parent.mkdir(parents=True, exist_ok=True)
-                pid_file.write_text(str(proc.pid), encoding="utf-8")
-            except Exception:
-                pass
+                write_pid_record(pid_file, proc.pid)
+            except OSError as e:
+                logger.warning("Tunnel PID not saved, it cannot be stopped later: %s", e)
 
             def _reader(p=proc) -> None:
                 for line in p.stdout:
@@ -327,6 +330,10 @@ class ServeoTunnelManager:
             if self._stop_event.is_set():
                 break
 
+            # No URL on this connection: the port may be blocked, try the other one.
+            if self._url is None:
+                port = SERVEO_PORT_443 if port == SERVEO_PORT_22 else SERVEO_PORT_22
+                logger.info("Serveo gave no URL, next attempt on port %d", port)
             self._url = None
             delay = _BACKOFF[min(attempt, len(_BACKOFF) - 1)]
             last_lines = (
@@ -366,4 +373,4 @@ class ServeoTunnelManager:
         mnemo_dir = Path.home() / ".mnemostroma"
         (mnemo_dir / "serveo_url").unlink(missing_ok=True)
         (mnemo_dir / "tunnel_url").unlink(missing_ok=True)
-        (mnemo_dir / "serveo_tunnel.pid").unlink(missing_ok=True)
+        remove_pid_record(mnemo_dir / "serveo_tunnel.pid")

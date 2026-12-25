@@ -6,11 +6,13 @@ Wants=mnemostroma-watchdog.service
 
 [Service]
 Type=simple
+KillMode=control-group
 WorkingDirectory=%MNEMOSTROMA_DIR%
 ExecStart=%VENV_BIN%/python3 -m mnemostroma.integration.mcp_sse_adapter
 
 Restart=always
 RestartSec=3
+TimeoutStopSec=10
 
 StandardOutput=journal
 StandardError=journal

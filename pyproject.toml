@@ -1,6 +1,6 @@
 [project]
 name = "mnemostroma"
-version = "2.6.6"
+version = "2.6.8"
 description = "Autonomous memory layer for AI agents — offline, RAM-first, no cloud"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -36,6 +36,7 @@ dependencies = [
     "huggingface-hub>=0.20",
     "psutil>=5.9",
     "mcp>=1.0,<2",
+    "jsonschema>=4.0",
 ]
 
 [project.urls]
@@ -127,4 +128,4 @@ forbidden_modules = [
 ]
 
 [tool.mnemostroma]
-previous_version = "2.6.6"
+previous_version = "2.6.8"

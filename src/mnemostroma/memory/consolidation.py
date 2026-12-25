@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import asyncio
+import contextlib
 import ctypes
 import gc
 import logging
@@ -7,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..memory.scoring import calculate_score
+from ..memory.session_index import age_signal
 
 _CONS_BUILD_TAG_ = ""  # consolidation build tag
 
@@ -69,8 +70,8 @@ class ConsolidationWorker:
                                       if (_mnemo_dir / "logs.db").exists() else 0.0
                         if hasattr(self.ctx, 'log_writer') and self.ctx.log_writer:
                             await self.ctx.log_writer.snapshot_db_sizes(_db_mb, _logs_mb)
-                    except Exception:
-                        pass  # snapshots are non-critical, never crash the worker
+                    except Exception as e:  # non-critical, never crash the worker
+                        logger.warning(f"DB size snapshot failed: {e}")
                 # --- end db_snapshots ---
                 
                 await self.consolidate()
@@ -85,32 +86,26 @@ class ConsolidationWorker:
     async def consolidate(self):
         """Main consolidation loop."""
         now = time.time()
-        
+        newly_expired: list[str] = []
+
         # 1. Update Age Signal and Deadlines
         for sid, sb in list(self.ctx.ram_index.items()):
-            age_days = (now - sb.created_at) / 86400
-            
-            # Update signal
-            if age_days > 90: sb.age_signal = "archive"
-            elif age_days > 30: sb.age_signal = "stale"
-            elif age_days > 7: sb.age_signal = "actual"
-            else: sb.age_signal = "fresh"
+            sb.age_signal = age_signal(sb.created_at, now)
             
             # Check deadlines (v1.3)
             if sb.deadline_ts and sb.deadline_ts < now and not sb.urgency_expired:
                 sb.urgency_active = False
                 sb.urgency_expired = True
+                newly_expired.append(sid)
                 logger.warning(f"Deadline expired for session {sid}")
 
             # P0: persist changes (age_signal, urgency) to SQLite
             if self.ctx.persistence:
                 self.ctx.persistence.enqueue_session(sb)
-                # For critical state changes like urgency expiry, we flush immediately
-                if sb.urgency_expired:
-                    await self.ctx.persistence.flush()
-                    # Guard: verify write persistence (v1.8.4)
-                    db_sb = await self.ctx.persistence.get_session_by_id(sid)
-                    assert db_sb and db_sb.urgency_expired, f"Urgency flush failed for {sid}"
+
+        # For critical state changes like urgency expiry, we flush immediately
+        if newly_expired and self.ctx.persistence:
+            await self._persist_expired(newly_expired)
 
         # 2. Calculate retention scores for eviction (not query relevance)
         # retention_score ≠ search score: no query relevance component
@@ -172,12 +167,22 @@ class ConsolidationWorker:
 
         # Release fragmented Python heap pages back to OS
         gc.collect()
-        try:
+        # glibc only: no such library or symbol elsewhere, and nothing is lost without it.
+        with contextlib.suppress(OSError, AttributeError):
             ctypes.CDLL("libc.so.6").malloc_trim(0)
-        except Exception:
-            pass
 
         logger.info(f"Consolidation completed for {len(self.ctx.ram_index)} RAM sessions.")
+
+    async def _persist_expired(self, session_ids: list[str]) -> None:
+        """Write expired deadlines now and verify them; a failure must not stop the cycle."""
+        try:
+            await self.ctx.persistence.flush()
+            for sid in session_ids:
+                db_sb = await self.ctx.persistence.get_session_by_id(sid)
+                if not (db_sb and db_sb.urgency_expired):
+                    logger.error(f"Urgency flush failed for {sid}")
+        except Exception as e:
+            logger.error(f"Urgency flush failed: {e}", exc_info=True)
 
     async def _run_anchor_decay(self, now: float) -> int:
         """Advance decay_level for inactive, unpinned anchors.

@@ -38,11 +38,20 @@ from .common import (
     OBSERVE_TOKEN,
     TOKEN,
     EXTENSION_ORIGIN_REGEX,
+    LOCAL_CORS_ORIGIN_REGEX,
+    HostGuardMiddleware,
     LocalOwnerMiddleware,
     PrivateNetworkAccessMiddleware,
     check_localhost,
+    link_token,
+    request_has_token,
+    token_matches,
     safe_ipc_call,
+    observe_fields,
+    tool_failure,
+    tool_result_text,
 )
+from .body_limit import MIB, BodyLimitMiddleware
 
 # ── Tool list (keep in sync with mcp_stdio_adapter.py) ──────────────
 from .mcp_stdio_adapter import _TOOLS  # Reuse tools definition from stdio adapter
@@ -79,15 +88,10 @@ def _make_mcp_server(conductor=None) -> Server:
                 result = _serialize(raw)
             else:
                 result = await safe_ipc_call(name, arguments)
-            text = json.dumps(
-                result if isinstance(result, (dict, list)) else {"result": result},
-                default=str,
-                ensure_ascii=False,
-            )
-            return [TextContent(type="text", text=text)]
         except Exception as exc:
             logger.error(f"call_tool {name!r} failed: {exc}", exc_info=True)
-            return [TextContent(type="text", text=json.dumps({"error": str(exc)}))]
+            raise tool_failure(exc) from None
+        return [TextContent(type="text", text=tool_result_text(result))]
 
     return srv
 
@@ -104,10 +108,7 @@ class ASGIAppWrapper:
 
 
 def _check_auth(request: Request) -> bool:
-    bearer  = request.headers.get("Authorization", "")
-    api_key = request.headers.get("api-key", "")
-    query   = request.query_params.get("token", "")
-    return bearer == f"Bearer {TOKEN}" or api_key == TOKEN or query == TOKEN
+    return request_has_token(request, TOKEN, "token")
 
 
 # ── Starlette App factories (conductor injected via closure) ──────────
@@ -135,7 +136,8 @@ def make_mcp_app(conductor=None):
                 await safe_ipc_call("ctx_active", {})
             return JSONResponse({"status": "ok", "daemon": "connected", "mcpConfirmed": True})
         except Exception as e:
-            return JSONResponse({"status": "error", "daemon": str(e)}, status_code=503)
+            logger.warning("health: daemon unreachable: %s", e)
+            return JSONResponse({"status": "error", "daemon": "disconnected"}, status_code=503)
 
     return Starlette(
         debug=os.getenv("MNEMO_DEBUG", "false").lower() == "true",
@@ -145,9 +147,12 @@ def make_mcp_app(conductor=None):
             Route("/health",    endpoint=handle_health),
         ],
         middleware=[
+            Middleware(HostGuardMiddleware),
+            Middleware(BodyLimitMiddleware, max_bytes=8 * MIB),
             Middleware(ServeoHeaderMiddleware),
             Middleware(PrivateNetworkAccessMiddleware),
-            Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]),
+            Middleware(CORSMiddleware, allow_origin_regex=LOCAL_CORS_ORIGIN_REGEX,
+                       allow_methods=["*"], allow_headers=["*"]),
         ]
     )
 
@@ -155,28 +160,30 @@ def make_observe_app(conductor=None):
     async def handle_mcp_config(request):
         from mnemostroma.integration.tunnel.state import get_tunnel_url
         tunnel_url = get_tunnel_url()
-        local_url  = f"http://127.0.0.1:8765/sse?token={TOKEN}"
-        public_url = f"{tunnel_url}/sse?token={TOKEN}" if tunnel_url else None
+        local_url  = f"http://127.0.0.1:8765/sse?token={link_token(TOKEN)}"
+        public_url = f"{tunnel_url}/sse?token={link_token(TOKEN)}" if tunnel_url else None
         return JSONResponse({"local_url": local_url, "public_url": public_url})
 
     async def handle_observe(request):
         auth = request.headers.get("X-Mnemo-Token")
-        if not check_localhost(request) and (not auth or auth != OBSERVE_TOKEN):
+        if not check_localhost(request) and not token_matches(auth, OBSERVE_TOKEN):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             data = await request.json()
-            session_id = data.get("session_id")
-            text = data.get("text")
+            session_id, text = observe_fields(data)
             if not session_id or not text:
-                logger.warning(f"Observe 400 payload: {data}")
+                logger.warning("Observe 400: missing session_id or text")
                 return JSONResponse({"error": "missing session_id or text"}, status_code=400)
             if conductor is not None:
                 await conductor.dispatch("observe", {"session_id": session_id, "text": text})
             else:
                 await safe_ipc_call("observe", {"session_id": session_id, "text": text})
             return JSONResponse({"ok": True})
-        except Exception as e:
-            return JSONResponse({"error": str(e)}, status_code=500)
+        except ValueError:
+            return JSONResponse({"error": "invalid JSON"}, status_code=400)
+        except Exception:
+            logger.error("observe failed", exc_info=True)
+            return JSONResponse({"error": "internal error"}, status_code=500)
 
     from mnemostroma.integration.tunnel.observe_handlers import (
         handle_tunnel_start,
@@ -192,7 +199,8 @@ def make_observe_app(conductor=None):
                 await safe_ipc_call("ctx_active", {})
             return JSONResponse({"status": "ok", "daemon": "connected", "mcpConfirmed": True})
         except Exception as e:
-            return JSONResponse({"status": "error", "daemon": str(e)}, status_code=503)
+            logger.warning("health: daemon unreachable: %s", e)
+            return JSONResponse({"status": "error", "daemon": "disconnected"}, status_code=503)
 
     return Starlette(
         debug=os.getenv("MNEMO_DEBUG", "false").lower() == "true",
@@ -206,6 +214,7 @@ def make_observe_app(conductor=None):
         ],
         middleware=[
             Middleware(LocalOwnerMiddleware),
+            Middleware(BodyLimitMiddleware, max_bytes=8 * MIB),
             Middleware(PrivateNetworkAccessMiddleware),
             Middleware(CORSMiddleware, allow_origin_regex=EXTENSION_ORIGIN_REGEX,
                        allow_methods=["*"], allow_headers=["*"]),
@@ -228,8 +237,6 @@ async def run(
     host: str = "127.0.0.1",
 ) -> None:
     embedded = conductor is not None
-    # standalone mode keeps 0.0.0.0 for backward compat with external tunnels
-    mcp_host = host if embedded else "0.0.0.0"
     signal_handlers = not embedded  # daemon owns signal handlers in embedded mode
 
     import contextlib
@@ -237,13 +244,11 @@ async def run(
     quiet_uvicorn_shutdown()
     mcp_config = uvicorn.Config(
         make_mcp_app(conductor=conductor),
-        host=mcp_host,
+        host=host,
         port=port,
         log_level="warning" if embedded else "info",
         timeout_graceful_shutdown=3,
     )
-    mcp_config.install_signal_handlers = signal_handlers
-
     obs_config = uvicorn.Config(
         make_observe_app(conductor=conductor),
         host="127.0.0.1",
@@ -251,8 +256,6 @@ async def run(
         log_level="warning" if embedded else "info",
         timeout_graceful_shutdown=3,
     )
-    obs_config.install_signal_handlers = signal_handlers
-
     mcp_server = uvicorn.Server(mcp_config)
     if not signal_handlers:
         @contextlib.contextmanager

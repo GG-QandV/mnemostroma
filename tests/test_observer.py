@@ -4,7 +4,7 @@ import asyncio
 import time
 import numpy as np
 from mnemostroma.observer.filter import deterministic_filter, detect_urgency, detect_principle
-from mnemostroma.observer.utils import compress_text
+from mnemostroma.observer.utils import compress_text, is_quality_brief
 from mnemostroma.memory.scoring import calculate_score
 
 def test_deterministic_filter():
@@ -61,6 +61,42 @@ def test_compress_text():
     assert "tech:postgresql" not in tags # Deduplicated
     assert "org:Yandex" not in tags # Low score
     assert len(tags) == 2
+
+def test_compress_text_json_and_decimals_no_garbage():
+    # ТЗ: naive split('.', 1) рвал JSON и десятичные дроби → мусорные обрывки
+    text = '{"model": "gpt-4", "score": 0.95, "items": [1.5, 2.75]}. Решили использовать ONNX INT8.'
+    brief, _ = compress_text(text)
+    assert brief.startswith("{")
+    assert "0.95" in brief
+    assert "2.75" in brief
+    assert brief.endswith("}")
+
+def test_compress_text_never_cuts_mid_word():
+    text = ("Очень длинное предложение которое содержит много технического "
+            "контекста о том как устроена память агента ") * 6
+    brief, _ = compress_text(text)
+    assert len(brief) <= 120
+    # Обрезка только по границе слова — последний символ буква, не пробел
+    assert brief[-1].isalpha()
+
+def test_compress_text_short_fragment_extended_with_next_sentence():
+    text = "Решение принято. Переходим на SQLite WAL для персистентности."
+    brief, _ = compress_text(text)
+    # Короткая первая фраза дополняется следующей до связного brief
+    assert len(brief) >= 20
+    assert "Решение принято" in brief
+    assert "SQLite WAL" in brief
+
+def test_is_quality_brief():
+    # Мусорные обрывки (примеры из ТЗ) — отсекаются
+    assert not is_quality_brief("")
+    assert not is_quality_brief("сс пор завер")
+    assert not is_quality_brief("ещё SIG ( ж аронер")
+    assert not is_quality_brief("наятина")
+    assert not is_quality_brief("###!!!!")
+    # Связные briefs — проходят
+    assert is_quality_brief("Решили использовать PostgreSQL вместо MongoDB")
+    assert is_quality_brief("Подтверждено: все 8 незакоммиченных файлов в polygon")
 
 @pytest.mark.asyncio
 async def test_calculate_score(mocker):

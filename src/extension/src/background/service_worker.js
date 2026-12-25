@@ -5,15 +5,19 @@ import {
   SUPPORTED_SITES,
   SELECTORS_REMOTE_URL,
   DEFAULT_CAPTURE_MODE,
+  HOSTNAME_SHORT,
+  QUEUE_MAX_ITEMS,
+  QUEUE_MAX_BYTES,
 } from '../shared/constants.js';
-import { postCollect } from '../shared/transport.js';
+import { sendCollect } from '../shared/transport.js';
+import { createCaptureQueue } from '../shared/queue.js';
 import { incrementMetric, METRIC_KEYS } from '../shared/metrics.js';
 import api from '../shared/compat.js';
 
 // ─── Contracts ────────────────────────────────────────────────────────────────
 // transport.js MUST export:
-//   export async function postCollect(payload) → Promise<boolean>
-//   false = all retries exhausted, never throws
+//   export async function sendCollect(payload) → Promise<'ok'|'rejected'|'server_error'|'offline'>
+//   never throws
 //
 // bridge.js MUST send messages in exactly this shape:
 //   { type: 'COLLECT',         hostname: string, payload: object }
@@ -50,16 +54,17 @@ function fetchWithTimeout(url, ms) {
 // Module-level flag prevents parallel health checks within one SW activation.
 // Resets naturally when SW sleeps — no stale lock possible across activations.
 
-let _healthCheckInFlight = false;
+let _healthCheck = null;
 
-async function runHealthCheck() {
-  if (_healthCheckInFlight) return;
-  _healthCheckInFlight = true;
-  try {
-    await _doHealthCheck();
-  } finally {
-    _healthCheckInFlight = false;
-  }
+function runHealthCheck() {
+  _healthCheck ??= _doHealthCheck().finally(() => { _healthCheck = null; });
+  return _healthCheck;
+}
+
+async function healthThenFlush() {
+  await runHealthCheck();
+  const { daemonAlive } = await api.storage.local.get('daemonAlive');
+  if (daemonAlive) await captureQueue.flush();
 }
 
 async function _doHealthCheck() {
@@ -141,7 +146,7 @@ async function mergeDefaults() {
 
 api.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason === 'install' || reason === 'update') await mergeDefaults();
-  await runHealthCheck();
+  await healthThenFlush();
 });
 
 // ─── Alarms ───────────────────────────────────────────────────────────────────
@@ -154,7 +159,7 @@ api.alarms.get('healthCheck', (existing) => {
 });
 
 api.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'healthCheck') runHealthCheck();
+  if (alarm.name === 'healthCheck') healthThenFlush();
 });
 
 // ─── Storage change → badge refresh ──────────────────────────────────────────
@@ -199,7 +204,8 @@ async function handleMessage(msg) {
 
   if (type === 'FETCH_SELECTORS') {
     try {
-      const res = await fetch(SELECTORS_REMOTE_URL);
+      const res = await fetchWithTimeout(SELECTORS_REMOTE_URL, 5000);
+      if (!res.ok) return { ok: false };
       const data = await res.json();
       return { ok: true, data };
     } catch (e) {
@@ -214,12 +220,34 @@ async function handleMessage(msg) {
   return { ok: false, error: 'unknown message type' };
 }
 
+const captureQueue = createCaptureQueue({
+  storage: api.storage.local,
+  send: sendCollect,
+  maxItems: QUEUE_MAX_ITEMS,
+  maxBytes: QUEUE_MAX_BYTES,
+  onDelivered: async ({ hostname, payload }) => {
+    // POST confirmed daemon is alive — reset fail state
+    await api.storage.local.set({ lastPostOk: true, daemonAlive: true, healthFailCount: 0 });
+    badgeGreen();
+
+    // Increment metrics (Phase 0)
+    _runtimeCounters.success++;
+    const shortName = payload?.capture_meta?.provider || HOSTNAME_SHORT[hostname] || hostname;
+    if (payload?.capture_source === 'transport') {
+      await incrementMetric(shortName, METRIC_KEYS.TRANSPORT_SUCCESS);
+    } else {
+      await incrementMetric(shortName, METRIC_KEYS.DOM_FALLBACK);
+    }
+  },
+});
+
+// ok = the daemon acknowledged; queued = kept in storage and retried from the alarm
 async function handleCollect(msg) {
   const { hostname, payload } = msg;
 
-  // Guard: bridge.js contract violation
+  // Guard: bridge.js contract violation. Never log msg: it holds chat text.
   if (!hostname || !payload) {
-    console.warn('[Mnemostroma] COLLECT missing hostname or payload', msg);
+    console.warn('[Mnemostroma] COLLECT missing hostname or payload', msg.type, hostname);
     return { ok: false, error: 'invalid message' };
   }
 
@@ -227,55 +255,35 @@ async function handleCollect(msg) {
     'globalEnabled', 'siteEnabled', 'daemonAlive',
   ]);
 
-  // Fast-path: skip POST if daemon known offline — saves up to 50s of retry delay
-  if (stored.daemonAlive === false) {
-    badgeRed();
-    return { ok: false, dropped: true };
-  }
-
   const globalEnabled = stored.globalEnabled !== false;
   const siteEnabled   = (stored.siteEnabled ?? {})[hostname] !== false;
 
   if (!globalEnabled || !siteEnabled) {
     badgeYellow(); // capture disabled — §8.1
-    return { ok: false, dropped: true };
+    return { ok: false, dropped: true, reason: 'disabled' };
   }
 
-  // Defensive wrap: transport.js contract requires no-throw, but guard anyway
-  let success = false;
-  try {
-    success = await postCollect(payload);
-  } catch (e) {
-    console.warn('[Mnemostroma] postCollect threw unexpectedly:', e);
-    success = false;
+  const state = await captureQueue.enqueue(hostname, payload);
+  if (state === 'delivered') return { ok: true };
+  if (state === 'dropped') return { ok: false, dropped: true, reason: 'too large' };
+
+  // Daemon known offline — skip the POST, the alarm flushes once health returns
+  if (stored.daemonAlive === false) {
+    badgeRed();
+    return { ok: false, queued: true };
   }
 
-  if (success) {
-    // POST confirmed daemon is alive — reset fail state
-    await api.storage.local.set({ lastPostOk: true, daemonAlive: true, healthFailCount: 0 });
-    badgeGreen();
-
-    // Increment metrics (Phase 0)
-    _runtimeCounters.success++;
-    const shortName = payload?.capture_meta?.provider || (msg.hostname ? msg.hostname.split('.')[0] : 'unknown');
-    if (payload?.capture_source === 'transport') {
-      await incrementMetric(shortName, METRIC_KEYS.TRANSPORT_SUCCESS);
-    } else {
-      await incrementMetric(shortName, METRIC_KEYS.DOM_FALLBACK);
-    }
-
-    return { ok: true };
+  if (!await captureQueue.flush()) {
+    // POST failed — update lastPostOk and refresh daemon status for accurate badge
+    _runtimeCounters.error++;
+    await api.storage.local.set({ lastPostOk: false });
+    await runHealthCheck(); // will set badge red/yellow based on fresh daemon state
   }
-
-  // POST failed — update lastPostOk and refresh daemon status for accurate badge
-  _runtimeCounters.error++;
-  await api.storage.local.set({ lastPostOk: false });
-  await runHealthCheck(); // will set badge red/yellow based on fresh daemon state
-  return { ok: false };
+  return await captureQueue.isDelivered(payload) ? { ok: true } : { ok: false, queued: true };
 }
 
 async function handleTransportMetric(msg) {
-  const shortName = msg.hostname ? msg.hostname.split('.')[0] : 'unknown';
+  const shortName = HOSTNAME_SHORT[msg.hostname] || msg.hostname || 'unknown';
   const m = msg.metric;
   if (m === 'parse_error') {
     await incrementMetric(shortName, METRIC_KEYS.PARSE_ERROR);
@@ -294,5 +302,5 @@ async function handleTransportMetric(msg) {
 
 // ─── Wake-up health check ─────────────────────────────────────────────────────
 // Covers SW activations NOT triggered by install/update (alarm wake, message wake).
-// _healthCheckInFlight guard serialises any concurrent call from onInstalled.
-runHealthCheck();
+// The shared _healthCheck promise serialises any concurrent call from onInstalled.
+healthThenFlush();

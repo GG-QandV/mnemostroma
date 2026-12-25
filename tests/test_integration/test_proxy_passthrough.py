@@ -55,7 +55,8 @@ def _make_sse_response(chunks: list[str]) -> MagicMock:
     resp = MagicMock()
     resp.status_code = 200
     resp.headers = {"content-type": "text/event-stream"}
-    resp.aiter_text = _make_async_iter(chunks)
+    resp.aiter_text = MagicMock(return_value=_make_async_iter(chunks)())
+    resp.aiter_bytes = MagicMock(return_value=_make_async_iter([c.encode() for c in chunks])())
     resp.aclose = AsyncMock()
     return resp
 
@@ -543,6 +544,11 @@ async def test_observer_pipeline_returns_none_on_marker_discard():
     ctx.config.anchor_guardian.enabled = False
     ctx.config.associative_surfacing.enabled = False
     ctx.config.open_loop.enabled = False
+    ctx.config.experience.layer_enabled = True
+    ctx.config.experience.cluster_min_samples = 2
+    ctx.config.experience.negative_exp_lambda = 0.1
+    ctx.config.experience.negative_exp_resolution_floor = 0.1
+    ctx.config.experience.intuition_fire_threshold = 0.5
     ctx.models = None
     ctx.pending_emotions = []
 
@@ -553,7 +559,7 @@ async def test_observer_pipeline_returns_none_on_marker_discard():
     discard.confidence = 0.05
 
     with patch("mnemostroma.observer.pipeline._marker", AsyncMock(return_value=discard)), \
-         patch("mnemostroma.observer.pipeline.log_event", AsyncMock()):
+         patch("mnemostroma.observer.pipeline.log_event", AsyncMock(), create=True):
         result = await observer_pipeline(
             "this text is long enough to pass prefilter but marker discards it entirely",
             "test-session", ctx,

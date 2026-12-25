@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from mnemostroma.setup.protocol import PROTOCOL_MARKER, get_block
@@ -46,12 +47,23 @@ def inject(path: Path) -> InjectResult:
     """
     path = path.expanduser().resolve()
 
+    if path.suffix.lower() == ".json":
+        raise ValueError(
+            f"Refusing to inject a markdown block into JSON file {path}: "
+            "appending text would corrupt the JSON config. "
+            "Inject into a markdown/text instructions file instead."
+        )
+
     if path.exists():
         content = path.read_text(encoding="utf-8")
         if PROTOCOL_MARKER in content:
             return InjectResult(status="already_injected", path=path)
 
         backup = path.with_suffix(path.suffix + ".bak")
+        if backup.exists():
+            # Keep the first backup intact; later ones get a timestamp.
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            backup = path.with_suffix(path.suffix + f".bak.{stamp}")
         shutil.copy2(path, backup)
         new_content = content.rstrip("\n") + "\n\n" + get_block()
         path.write_text(new_content, encoding="utf-8")

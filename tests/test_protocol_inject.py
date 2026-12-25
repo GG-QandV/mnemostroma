@@ -22,10 +22,10 @@ class _MockCtx:
 def make_proxy(with_principles=False, with_decisions=False):
     ctx = _MockCtx()
     if with_principles:
-        sb = SessionBrief("p1", "Principle 1", ["p"], "principle", 1.0, 1.0, int(time.time()))
+        sb = SessionBrief("p1", "Principle 1: never use heavy ML frameworks", ["p"], "principle", 1.0, 1.0, int(time.time()))
         ctx.ram_index["p1"] = sb
     if with_decisions:
-        sb = SessionBrief("d1", "Decision 1", ["d"], "critical", 0.9, 1.0, int(time.time()))
+        sb = SessionBrief("d1", "Decision 1: PostgreSQL chosen for persistence", ["d"], "critical", 0.9, 1.0, int(time.time()))
         ctx.ram_index["d1"] = sb
     return ConductorProxy(ctx)
 
@@ -104,3 +104,66 @@ async def test_protocol_block_within_token_budget():
         # ~4 символа на токен — грубая оценка
         estimated_tokens = len(ctx_str) / 4
         assert estimated_tokens <= 600, f"Превышен бюджет: ~{estimated_tokens:.0f} токенов"
+
+@pytest.mark.asyncio
+async def test_garbage_briefs_not_injected():
+    """ТЗ: мусорный brief не должен попадать в инжект (static + relevant)."""
+    ctx = _MockCtx()
+    good = SessionBrief("g1", "Решили использовать PostgreSQL вместо MongoDB", ["db"], "critical", 0.9, 1.0, int(time.time()))
+    garbage = SessionBrief("bad1", "сс пор завер", ["x"], "critical", 0.5, 1.0, int(time.time()))
+    ctx.ram_index["g1"] = good
+    ctx.ram_index["bad1"] = garbage
+    proxy = ConductorProxy(ctx)
+    with patch("mnemostroma.integration.proxy.ctx_semantic",
+               AsyncMock(return_value=[garbage, good])):
+        result = await proxy.inject("тест")
+        assert "сс пор завер" not in result.context
+        assert "Решили использовать PostgreSQL" in result.context
+        # В relevant попал только связный brief
+        assert "bad1" not in result.context
+        assert "g1" in result.context
+
+@pytest.mark.asyncio
+async def test_static_sections_capped_and_deduped():
+    """ТЗ: `<conflicts>`/`<principles>`/`<decisions>` ограничены капом."""
+    ctx = _MockCtx()
+    ts = int(time.time())
+    # 15 разных конфликтных critical + 15 принципов
+    for i in range(15):
+        ctx.ram_index[f"c{i}"] = SessionBrief(
+            f"c{i}", f"Столкновение по теме номер {i} в проекте", ["c"],
+            "critical", 0.5, 1.0, ts - i, conflict_flag=True,
+        )
+        ctx.ram_index[f"p{i}"] = SessionBrief(
+            f"p{i}", f"Принцип номер {i}: запрет на тяжёлые фреймворки", ["p"],
+            "principle", 1.0, 1.0, ts - i,
+        )
+    proxy = ConductorProxy(ctx)
+    with patch("mnemostroma.integration.proxy.ctx_semantic", AsyncMock(return_value=[])):
+        result = await proxy.inject("тест")
+        ctx_str = result.context
+
+        def _lines(section: str) -> int:
+            import re
+            m = re.search(rf"<{section}>(.*?)</{section}>", ctx_str, re.S)
+            return len([l for l in m.group(1).splitlines() if l.strip().startswith("- ")]) if m else 0
+
+        assert _lines("conflicts") <= 5
+        assert _lines("principles") <= 5
+        assert _lines("decisions") <= 7
+
+@pytest.mark.asyncio
+async def test_last_session_skips_garbage_brief():
+    """ТЗ: `<last_session>` должен быть связным, а не мусорным обрывком."""
+    ctx = _MockCtx()
+    ts = int(time.time())
+    garbage = SessionBrief("bad", "язаупо", ["x"], "important", 0.5, 1.0, ts)
+    good = SessionBrief("good", "Завершён анализ и зафиксировано решение по схеме", ["x"], "important", 0.5, 1.0, ts - 10)
+    ctx.ram_index["bad"] = garbage
+    ctx.ram_index["good"] = good
+    proxy = ConductorProxy(ctx)
+    with patch("mnemostroma.integration.proxy.ctx_semantic", AsyncMock(return_value=[])):
+        result = await proxy.inject("тест")
+        ctx_str = result.context
+        assert "язаупо" not in ctx_str
+        assert "Завершён анализ" in ctx_str

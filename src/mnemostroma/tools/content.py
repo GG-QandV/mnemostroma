@@ -15,6 +15,8 @@ from ..storage.content import decompress_content
 
 logger = logging.getLogger("mnemostroma.tools.content")
 
+_STATUS_FILTERS = ("active", "archived", "all")
+
 
 async def content_search(
     query: str,
@@ -34,6 +36,10 @@ async def content_search(
         status: 'active' | 'archived' | 'all'.
         top_k: Number of results.
     """
+    if status not in _STATUS_FILTERS:
+        from ..tool_args import ToolArgumentError  # imports the adapters, hence lazy
+        raise ToolArgumentError(f"invalid argument 'status': one of {', '.join(_STATUS_FILTERS)}")
+
     if ctx.content_index is None or ctx.content_index.get_current_count() == 0:
         return []
 
@@ -73,13 +79,15 @@ async def content_search(
 
     # Fetch metadata from SQLite
     placeholders = ",".join("?" * len(candidates))
-    status_filter = "" if status == "all" else f"AND cv.status = '{status}'"
+    params = list(candidates)
+    proj_filter = status_filter = ""
     if project_id:
         proj_filter = "AND cb.project_id = ?"
-        params = candidates + [project_id]
-    else:
-        proj_filter = ""
-        params = candidates
+        params.append(project_id)
+    if status != "all":
+        # Versions saved before 2026-12-25 have no status of their own.
+        status_filter = "AND COALESCE(cv.status, cb.status) = ?"
+        params.append(status)
 
     try:
         async with ctx.db.execute(
@@ -167,7 +175,10 @@ async def content_get(
     if ctx.db is None:
         return None
 
-    version_filter = "AND cv.version = ?" if version is not None else "AND cv.status = 'active'"
+    version_filter = (
+        "AND cv.version = ?" if version is not None
+        else "AND COALESCE(cv.status, cb.status) = 'active'"
+    )
     params = [content_id]
     if version is not None:
         params.append(version)
@@ -239,16 +250,20 @@ async def content_raw(
     if ctx.db is None:
         return None
 
-    version_filter = "AND version = ?" if version is not None else "AND status = 'active'"
+    version_filter = (
+        "AND cv.version = ?" if version is not None
+        else "AND COALESCE(cv.status, cb.status) = 'active'"
+    )
     params = [content_id]
     if version is not None:
         params.append(version)
 
     try:
         async with ctx.db.execute(
-            f"""SELECT content_raw FROM content_versions
-                WHERE content_id = ? {version_filter}
-                ORDER BY version DESC LIMIT 1""",
+            f"""SELECT cv.content_raw FROM content_versions cv
+                LEFT JOIN content_blocks cb ON cb.content_id = cv.content_id
+                WHERE cv.content_id = ? {version_filter}
+                ORDER BY cv.version DESC LIMIT 1""",
             params
         ) as cursor:
             row = await cursor.fetchone()

@@ -64,8 +64,15 @@ class PulseWriter:
         try:
             import psutil
             ram_mb = round(psutil.Process().memory_info().rss / (1024 * 1024), 1)
-        except Exception:
-            pass
+            self._ram_warned = False
+        except ImportError as e:
+            if not getattr(self, "_ram_warned", False):
+                logger.warning("psutil unavailable, ram_mb will be 0: %s", e)
+                self._ram_warned = True
+        except (psutil.Error, RuntimeError) as e:
+            if not getattr(self, "_ram_warned", False):
+                logger.warning("failed to read RSS, ram_mb will be 0: %s", e)
+                self._ram_warned = True
 
         # RAM budget from config (источник правды — ResourcesConfig.ram_budget_mb)
         budget_mb = float(self.ctx.config.resources.ram_budget_mb)
@@ -129,8 +136,15 @@ class StatusWriter:
         try:
             import psutil
             ram_mb = round(psutil.Process().memory_info().rss / (1024 * 1024), 2)
-        except Exception:
-            pass
+            self._ram_warned = False
+        except ImportError as e:
+            if not getattr(self, "_ram_warned", False):
+                logger.warning("psutil unavailable, ram_mb will be 0: %s", e)
+                self._ram_warned = True
+        except (psutil.Error, RuntimeError) as e:
+            if not getattr(self, "_ram_warned", False):
+                logger.warning("failed to read RSS, ram_mb will be 0: %s", e)
+                self._ram_warned = True
 
         persistence = getattr(self.ctx, "persistence", None)
         pending = persistence.pending_writes() if persistence else 0

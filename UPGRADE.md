@@ -1,4 +1,45 @@
-## Upgrading to v2.6.6 (Current)
+## Upgrading to v2.6.8 (Current)
+
+### What changed for you
+
+- **OAuth clients (Claude.ai, ChatGPT, Perplexity) must be approved once.** The page that opens
+  asks for the secret from `~/.mnemostroma/oauth_consent_secret`.
+- **Links with a token in the URL stop working through the tunnel.** Copy a new link from the tray,
+  the extension or `/mcp-config`. Local clients (`127.0.0.1`) keep working.
+- **A custom domain in front of ports 8765 or 8768** must be listed in `MNEMO_ALLOWED_HOSTS`.
+- **Adapters started by hand listen on 127.0.0.1** unless a host is given.
+- **`mnemostroma run` refuses to start next to a running daemon** instead of killing it.
+- **The first start adds a word index to the database.** It takes about a second and a few MB.
+
+### Migration steps
+
+Back up first, then update the package and the service files:
+
+```bash
+mnemostroma tunnel stop
+mnemostroma off
+cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.8
+~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.8"
+mnemostroma service install     # keeps a .bak of unit files that differ
+mnemostroma on
+mnemostroma status
+```
+
+Then:
+
+1. Run `mnemostroma install-extension`, reload the extension in the browser and the open chat tabs.
+2. If you ever used the tunnel, delete `~/.mnemostroma/adapter.log` and rotate the tokens: stop
+   Mnemostroma, delete `~/.mnemostroma/sse_token` and `~/.mnemostroma/tunnel_token`, start it again
+   and update your clients.
+3. Optional, to mask credentials in older records (it backs up both databases, the daemon must be
+   stopped): `~/.mnemostroma/venv/bin/python3 -m mnemostroma.tools.mask_history --dry-run`, then
+   without `--dry-run`.
+
+To go back, install the previous tag. The word index does not disturb older versions.
+
+---
+
+## Upgrading to v2.6.6
 
 ### What changed
 
@@ -48,7 +89,7 @@ sleep 5 && mnemostroma status
 ```
 
 No data migration is required. If a client used `/mcp` without a token, configure OAuth —
-see the connector guides in `docs/integration/connectors/`.
+see "Remote MCP — Web Chat Integration" in `README.md`.
 
 ---
 

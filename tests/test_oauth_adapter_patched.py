@@ -110,11 +110,15 @@ class TestHappyPath:
     def test_grok_bearer_query_string_still_works(self, client):
         """
         Confirms Патч 5 / Вариант B: non-OAuth AuthMode.BEARER routes keep
-        accepting query-string tokens (Grok compatibility preserved) even
+        accepting query-string credentials (Grok compatibility preserved) even
         though OAuth routes now strictly require the Authorization header.
+        The URL carries the link key, not the raw token: the raw token in a
+        URL is accepted only for a direct local call.
         """
+        from mnemostroma.integration.common import link_token
+
         valid_token = token.get_or_create_tunnel_token()
-        resp = client.get("/mcp/grok", params={"token": valid_token})
+        resp = client.get("/mcp/grok", params={"token": link_token(valid_token)})
         assert resp.status_code != 401
 
 

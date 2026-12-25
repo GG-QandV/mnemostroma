@@ -173,11 +173,13 @@ async def test_conductor_proxy_xml_schema(mock_ctx):
     """Verify that ConductorProxy generates exactly the XML tags expected by the frontend."""
     # Populate context with various memory types
     now = int(time.time())
+    # Briefs должны проходить is_quality_brief (>= 20 символов, ddf3d8e),
+    # иначе секции просто не собираются и схема проверяется вхолостую.
     mock_ctx.ram_index = {
-        "s_p": SessionBrief("s_p", "Rule: no torch", ["meta"], "principle", 1.0, 1.0, now),
-        "s_d": SessionBrief("s_d", "Decided: use numpy", ["arch"], "important", 0.9, 1.0, now),
+        "s_p": SessionBrief("s_p", "Rule: no torch in the runtime", ["meta"], "principle", 1.0, 1.0, now),
+        "s_d": SessionBrief("s_d", "Decided: use numpy for matrix search", ["arch"], "important", 0.9, 1.0, now),
         "s_c": SessionBrief("s_c", "Conflict: HNSW vs Matrix", ["tuner"], "background", 0.5, 1.0, now, conflict_flag=True),
-        "s_u": SessionBrief("s_u", "Task: Alpha Build", ["ops"], "important", 0.8, 1.0, now, urgency="deadline_h", deadline_ts=now+3600)
+        "s_u": SessionBrief("s_u", "Task: Alpha Build for testers", ["ops"], "important", 0.8, 1.0, now, urgency="deadline_h", deadline_ts=now+3600)
     }
     
     # mock_ctx.urgency_index is needed for deadline building
@@ -195,15 +197,15 @@ async def test_conductor_proxy_xml_schema(mock_ctx):
     # Essential Schema Validation
     assert "<memory_context" in xml
     assert "<principles>" in xml
-    assert "- Rule: no torch" in xml
+    assert "- Rule: no torch in the runtime" in xml
     assert "<decisions>" in xml
-    assert "- Decided: use numpy" in xml
+    assert "- Decided: use numpy for matrix search" in xml
     assert "<conflicts>" in xml
     assert "- Conflict: HNSW vs Matrix" in xml
     assert "<deadlines>" in xml
     assert "Task: Alpha Build" in xml
     assert "<relevant>" in xml
-    assert "s_d: Decided: use numpy" in xml
+    assert "s_d: Decided: use numpy for matrix search" in xml
     assert "</memory_context>" in xml
     
     # Stats field check

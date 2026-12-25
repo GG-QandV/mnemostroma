@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from ..core import SystemContext
+from ..core.redact import mask_secrets
 from ..memory.session_index import SessionBrief
 from .entities import MarkerAction, SourceType
 from .filter import CONFLICT, detect_urgency
@@ -31,6 +32,9 @@ def _float_to_importance(importance: float) -> str:
     return "background"
 
 
+MAX_OBSERVE_CHARS = 400_000
+
+
 async def observer_pipeline(
     text: str,
     session_id: str,
@@ -43,6 +47,13 @@ async def observer_pipeline(
 
     Budget: 40ms. Parallel NER/Embed preserved via asyncio.gather.
     """
+    if len(text) > MAX_OBSERVE_CHARS:
+        # The steps are synchronous CPU work: an unbounded text stalls the event loop
+        # until the drift monitor kills the daemon.
+        logger.warning("observe: text truncated from %d to %d chars | session=%s",
+                       len(text), MAX_OBSERVE_CHARS, session_id)
+        text = text[:MAX_OBSERVE_CHARS]
+    text = mask_secrets(text)
     event = IOEvent(
         text=text, session_id=session_id,
         intent_vector=intent_vector, role=role, project_id=project_id

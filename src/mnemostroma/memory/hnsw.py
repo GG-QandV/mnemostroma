@@ -50,13 +50,31 @@ class MatrixSearch:
     # ------------------------------------------------------------------
 
     def add_items(self, vectors: list[np.ndarray], ids: list[int]) -> None:
-        """Append normalised vectors and their integer labels."""
+        """Add normalised vectors; a label already present gets its vector replaced."""
         vecs = np.array(vectors, dtype=np.float32).reshape(-1, self.dim)
         norms = np.linalg.norm(vecs, axis=1, keepdims=True)
         norms = np.where(norms < 1e-9, 1.0, norms)
         vecs = vecs / norms
-        self._vectors = np.vstack([self._vectors, vecs]) if len(self._vectors) else vecs
-        self._labels.extend(ids)
+
+        known = {label: row for row, label in enumerate(self._labels)}
+        fresh: dict[int, np.ndarray] = {}  # the last vector wins for a repeated label
+        for label, vec in zip(ids, vecs, strict=True):
+            if label in known:
+                self._vectors[known[label]] = vec
+            else:
+                fresh[label] = vec
+        if fresh:
+            added = np.array(list(fresh.values()), dtype=np.float32)
+            self._vectors = np.vstack([self._vectors, added]) if len(self._vectors) else added
+            self._labels.extend(fresh)
+
+    def remove_items(self, ids: list[int]) -> None:
+        """Drop the given labels and their vectors; unknown labels are ignored."""
+        gone = set(ids)
+        keep = [i for i, label in enumerate(self._labels) if label not in gone]
+        if len(keep) < len(self._labels):
+            self._vectors = self._vectors[keep]
+            self._labels = [self._labels[i] for i in keep]
 
     # ------------------------------------------------------------------
     # Read
@@ -160,6 +178,22 @@ class MatrixSearch:
 
 # Aliases kept so imports of the old name still work
 HNSWIndex = MatrixSearch
+
+
+def ram_neighbours(ctx: Any, vector: np.ndarray, k: int) -> tuple[list[int], list[float]]:
+    """The k nearest index entries whose session is in RAM.
+
+    The index also covers sessions evicted to disk. Checks that compare a new session
+    with live ones would otherwise spend their k on neighbours they cannot look at.
+    """
+    labels, distances = ctx.session_index.knn_query(
+        vector, k=ctx.session_index.get_current_count()
+    )
+    hits = [
+        (label, dist) for label, dist in zip(labels, distances, strict=False)
+        if ctx.id_to_sid.get(int(label)) in ctx.ram_index
+    ][:k]
+    return [label for label, _ in hits], [dist for _, dist in hits]
 
 
 def init_session_index(config: Any) -> MatrixSearch:

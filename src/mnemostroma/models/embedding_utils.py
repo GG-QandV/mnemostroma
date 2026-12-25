@@ -254,3 +254,31 @@ async def aencode_chunks(
         aggregated = aggregated / norm
     
     return aggregated.astype(np.float16)
+
+
+# A paste of a whole file can be arbitrarily long, and every chunk costs one encoder
+# pass in the observer's hot path. The cap bounds that work.
+MAX_CHUNKS_PER_SESSION = 32
+
+
+async def embed_session_text(
+    engine: "EmbeddingEngine", text: str
+) -> tuple[np.ndarray, list[np.ndarray], int]:
+    """Session vector, chunk vectors (long texts only) and the number of dropped chunks.
+
+    The session vector is the normalised mean of the chunks, so it keeps the meaning
+    continuation, conflict and scoring rely on. A text of one chunk gets no chunk
+    vectors: they would duplicate the session vector and double the index for nothing.
+    """
+    chunks = chunk_content(text, "text", tokenizer=getattr(engine, "tokenizer", None))
+    dropped = max(0, len(chunks) - MAX_CHUNKS_PER_SESSION)
+    if len(chunks) <= 1:
+        return np.array(await engine.aencode(text), dtype=np.float32).flatten(), [], 0
+
+    vectors = [
+        np.array(await engine.aencode(chunk), dtype=np.float32).flatten()
+        for chunk in chunks[:MAX_CHUNKS_PER_SESSION]
+    ]
+    mean = np.mean(vectors, axis=0)
+    norm = np.linalg.norm(mean)
+    return (mean / norm if norm > 1e-9 else mean), vectors, dropped

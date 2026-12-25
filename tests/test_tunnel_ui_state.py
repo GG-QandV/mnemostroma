@@ -23,6 +23,10 @@ def clean_env(monkeypatch, tmp_path):
     monkeypatch.setattr(state, "_BASE", mnemo_dir)
     monkeypatch.setattr(state, "_URL_FILE", mnemo_dir / "tunnel_url")
     monkeypatch.setattr(state, "_PID_FILE", mnemo_dir / "serveo_tunnel.pid")
+    # Canonical store тоже изолируем: fallback иначе читает боевой
+    # ~/.mnemostroma/tunnel_urls.
+    monkeypatch.setattr(state, "_URLS_DIR", mnemo_dir / "tunnel_urls")
+    monkeypatch.setattr(state, "tunnel_unit_active", lambda: False)
     yield
 
 
@@ -41,9 +45,9 @@ def test_read_snapshot_active(monkeypatch, tmp_path):
     pid_file.write_text("12345", encoding="utf-8")
     url_file.write_text("https://my-tunnel.serveo.net", encoding="utf-8")
 
-    # Mock psutil
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: pid == 12345)
+    # pid 12345 stands for our own tunnel process
+    import mnemostroma.integration.tunnel.state as state
+    monkeypatch.setattr(state, "_state_pid_alive", lambda pid: pid == 12345)
 
     snap = read_snapshot()
     assert snap.state == TunnelState.ACTIVE
@@ -57,9 +61,9 @@ def test_read_snapshot_stale(monkeypatch, tmp_path):
 
     pid_file.write_text("12345", encoding="utf-8")
 
-    # Mock psutil
-    import psutil
-    monkeypatch.setattr(psutil, "pid_exists", lambda pid: pid == 12345)
+    # pid 12345 stands for our own tunnel process
+    import mnemostroma.integration.tunnel.state as state
+    monkeypatch.setattr(state, "_state_pid_alive", lambda pid: pid == 12345)
 
     snap = read_snapshot()
     assert snap.state == TunnelState.STALE
