@@ -23,12 +23,16 @@ from mnemostroma.core.log_filters import quiet_uvicorn_shutdown
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from .body_limit import MIB, BodyLimitMiddleware
 from .common import (
+    LOCAL_CORS_ORIGIN_REGEX,
     TOKEN,
+    IPCToolError,
     PrivateNetworkAccessMiddleware,
     safe_ipc_call,
 )
@@ -109,6 +113,11 @@ async def handle_tool(request: Request) -> JSONResponse:
         result = await safe_ipc_call(tool_name, body)
         payload = result if isinstance(result, (dict, list)) else {"result": result}
         return JSONResponse(payload)
+    except IPCToolError as exc:
+        if exc.code in ("missing_arg", "invalid_args"):
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        logger.error("handle_tool %r failed: %s", tool_name, exc)
+        return JSONResponse({"error": "internal error"}, status_code=500)
     except Exception as exc:
         logger.error("handle_tool %r failed: %s", tool_name, exc, exc_info=True)
         return JSONResponse({"error": "internal error"}, status_code=500)
@@ -143,8 +152,12 @@ def make_http_read_app() -> Starlette:
             Route("/routes",             endpoint=handle_routes,  methods=["GET"]),
         ],
         middleware=[
+            # Local-only API: a foreign Host means DNS rebinding.
+            Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"]),
+            Middleware(BodyLimitMiddleware, max_bytes=MIB),
             Middleware(PrivateNetworkAccessMiddleware),
-            Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]),
+            Middleware(CORSMiddleware, allow_origin_regex=LOCAL_CORS_ORIGIN_REGEX,
+                       allow_methods=["*"], allow_headers=["*"]),
         ],
     )
 

@@ -180,17 +180,20 @@ def _next_id() -> int:
     return _msg_id
 
 
+# Same ceiling as the IPC socket; the asyncio default (64 KiB) is too small for tool arguments.
+_MAX_LINE_BYTES = 16 * 1024 * 1024
+
 if sys.platform == "win32":
     async def _open_connection() -> tuple:
         loop = asyncio.get_running_loop()
-        reader = asyncio.StreamReader(limit=1024 * 1024 * 16)
+        reader = asyncio.StreamReader(limit=_MAX_LINE_BYTES)
         protocol = asyncio.StreamReaderProtocol(reader)
         transport, _ = await loop.create_pipe_connection(lambda: protocol, _PIPE_NAME)
         writer = asyncio.StreamWriter(transport, protocol, reader, loop)
         return reader, writer
 else:
     async def _open_connection() -> tuple:
-        return await asyncio.open_unix_connection(str(_SOCKET_PATH), limit=1024 * 1024 * 16)
+        return await asyncio.open_unix_connection(str(_SOCKET_PATH), limit=_MAX_LINE_BYTES)
 
 
 async def _ipc_call(tool: str, args: dict) -> Any:
@@ -254,17 +257,47 @@ async def _handle(req: dict) -> dict | None:
     if method == "tools/call":
         name = params.get("name", "")
         args = params.get("arguments") or {}
+        failed = False
         try:
             result = await _ipc_call(name, args)
+            failed = isinstance(result, dict) and "error" in result
             text = json.dumps(result, default=str, ensure_ascii=False)
         except ConnectionError as e:
+            failed = True
             text = json.dumps({"error": str(e)})
         except Exception as e:
             logger.error("Tool %s failed: %s", name, e, exc_info=True)
+            failed = True
             text = json.dumps({"error": str(e)})
-        return _ok(rid, {"content": [{"type": "text", "text": text}]})
+        return _ok(rid, {"content": [{"type": "text", "text": text}], "isError": failed})
 
     return _err(rid, -32601, f"Method not found: {method}")
+
+
+async def _process_line(line: str | bytes) -> None:
+    """Handle one JSON-RPC line and write the response, never raising on bad input."""
+    line = line.strip()
+    if not line:
+        return
+    try:
+        req = json.loads(line)
+    except (ValueError, RecursionError):
+        return
+    if not isinstance(req, dict):
+        _write(_err(None, -32600, "Invalid request"))
+        return
+    try:
+        resp = await _handle(req)
+    except Exception:
+        logger.error("Request handling failed", exc_info=True)
+        resp = _err(req.get("id"), -32603, "Internal error")
+    if resp is not None:
+        _write(resp)
+
+
+def _write(message: dict) -> None:
+    sys.stdout.buffer.write(json.dumps(message, ensure_ascii=False).encode() + b"\n")
+    sys.stdout.buffer.flush()
 
 
 # ── Entry point ───────────────────────────────────────────────────────
@@ -292,7 +325,7 @@ async def main() -> None:
     # refuses to epoll fd=0, raising PermissionError deep inside an asyncio
     # callback — too late for try/except around the await to catch it.
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader()
+    reader = asyncio.StreamReader(limit=_MAX_LINE_BYTES)
     try:
         st = os.stat(sys.stdin.fileno())
         _stdin_is_pipe = stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode)
@@ -312,36 +345,19 @@ async def main() -> None:
         logger.debug("stdin is not a pipe/socket — using blocking readline fallback")
         use_pipe = False
 
-    if use_pipe:
-        async for raw in reader:
-            line = raw.strip()
-            if not line:
-                continue
+    while True:
+        if use_pipe:
             try:
-                req = json.loads(line)
-            except json.JSONDecodeError:
+                raw = await reader.readline()
+            except ValueError:  # line longer than _MAX_LINE_BYTES; it is discarded
+                _write(_err(None, -32600, "Request too large"))
                 continue
-            resp = await _handle(req)
-            if resp is not None:
-                sys.stdout.buffer.write(json.dumps(resp, ensure_ascii=False).encode() + b"\n")
-                sys.stdout.buffer.flush()
-    else:
-        # Fallback: read stdin line-by-line via executor (blocking I/O off the loop)
-        while True:
+        else:
+            # Fallback: read stdin line-by-line via executor (blocking I/O off the loop)
             raw = await loop.run_in_executor(None, sys.stdin.readline)
-            if not raw:
-                break
-            line = raw.strip()
-            if not line:
-                continue
-            try:
-                req = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            resp = await _handle(req)
-            if resp is not None:
-                sys.stdout.buffer.write(json.dumps(resp, ensure_ascii=False).encode() + b"\n")
-                sys.stdout.buffer.flush()
+        if not raw:
+            break
+        await _process_line(raw)
 
 
 if __name__ == "__main__":

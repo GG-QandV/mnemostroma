@@ -227,7 +227,8 @@ async def _run_daemon(
                 pass
         (_MNEMO_DIR / "daemon.sock").unlink(missing_ok=True)
         _write_pid()
-        conductor = await bootstrap(config_path, db_path, model_dir)
+        # bootstrap() stops the conductor itself before it returns or is cancelled.
+        await bootstrap(config_path, db_path, model_dir)
 
     except asyncio.CancelledError:
         logger.info("Main task cancelled (graceful shutdown).")
@@ -235,8 +236,6 @@ async def _run_daemon(
         logger.error(f"Daemon failed: {e}", exc_info=True)
     finally:
         logger.info("Shutting down daemon...")
-        if 'conductor' in locals():
-            await asyncio.shield(conductor.stop())
         _READY_FILE.unlink(missing_ok=True)
         _remove_pid()
         logger.info("Shutdown complete.")

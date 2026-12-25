@@ -95,7 +95,7 @@ class OpenAICompatibleFacade:
         )
 
         user_text = _extract_last_user_text_for_observe(request)
-        await self._observer.record_user_received(request, user_text)
+        await self._observer.record_user_received(request, user_text[: self._capture_max_chars])
 
         memory_text: str | None = None
         already_injected = self._injector.has_injection_marker(headers)

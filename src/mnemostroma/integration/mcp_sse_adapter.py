@@ -38,11 +38,16 @@ from .common import (
     OBSERVE_TOKEN,
     TOKEN,
     EXTENSION_ORIGIN_REGEX,
+    LOCAL_CORS_ORIGIN_REGEX,
     LocalOwnerMiddleware,
     PrivateNetworkAccessMiddleware,
     check_localhost,
     safe_ipc_call,
+    observe_fields,
+    tool_failure,
+    tool_result_text,
 )
+from .body_limit import MIB, BodyLimitMiddleware
 
 # ── Tool list (keep in sync with mcp_stdio_adapter.py) ──────────────
 from .mcp_stdio_adapter import _TOOLS  # Reuse tools definition from stdio adapter
@@ -79,15 +84,10 @@ def _make_mcp_server(conductor=None) -> Server:
                 result = _serialize(raw)
             else:
                 result = await safe_ipc_call(name, arguments)
-            text = json.dumps(
-                result if isinstance(result, (dict, list)) else {"result": result},
-                default=str,
-                ensure_ascii=False,
-            )
-            return [TextContent(type="text", text=text)]
         except Exception as exc:
             logger.error(f"call_tool {name!r} failed: {exc}", exc_info=True)
-            return [TextContent(type="text", text=json.dumps({"error": str(exc)}))]
+            raise tool_failure(exc) from None
+        return [TextContent(type="text", text=tool_result_text(result))]
 
     return srv
 
@@ -145,9 +145,11 @@ def make_mcp_app(conductor=None):
             Route("/health",    endpoint=handle_health),
         ],
         middleware=[
+            Middleware(BodyLimitMiddleware, max_bytes=8 * MIB),
             Middleware(ServeoHeaderMiddleware),
             Middleware(PrivateNetworkAccessMiddleware),
-            Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]),
+            Middleware(CORSMiddleware, allow_origin_regex=LOCAL_CORS_ORIGIN_REGEX,
+                       allow_methods=["*"], allow_headers=["*"]),
         ]
     )
 
@@ -165,18 +167,20 @@ def make_observe_app(conductor=None):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             data = await request.json()
-            session_id = data.get("session_id")
-            text = data.get("text")
+            session_id, text = observe_fields(data)
             if not session_id or not text:
-                logger.warning(f"Observe 400 payload: {data}")
+                logger.warning("Observe 400: missing session_id or text")
                 return JSONResponse({"error": "missing session_id or text"}, status_code=400)
             if conductor is not None:
                 await conductor.dispatch("observe", {"session_id": session_id, "text": text})
             else:
                 await safe_ipc_call("observe", {"session_id": session_id, "text": text})
             return JSONResponse({"ok": True})
-        except Exception as e:
-            return JSONResponse({"error": str(e)}, status_code=500)
+        except ValueError:
+            return JSONResponse({"error": "invalid JSON"}, status_code=400)
+        except Exception:
+            logger.error("observe failed", exc_info=True)
+            return JSONResponse({"error": "internal error"}, status_code=500)
 
     from mnemostroma.integration.tunnel.observe_handlers import (
         handle_tunnel_start,
@@ -206,6 +210,7 @@ def make_observe_app(conductor=None):
         ],
         middleware=[
             Middleware(LocalOwnerMiddleware),
+            Middleware(BodyLimitMiddleware, max_bytes=8 * MIB),
             Middleware(PrivateNetworkAccessMiddleware),
             Middleware(CORSMiddleware, allow_origin_regex=EXTENSION_ORIGIN_REGEX,
                        allow_methods=["*"], allow_headers=["*"]),

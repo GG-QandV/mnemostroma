@@ -13,6 +13,7 @@ Reliability:
   • Correlation ID  — stable session_id via X-Session-Id
 """
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -31,6 +32,7 @@ from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
 from mnemostroma.circuit_breaker import CircuitBreaker
+from mnemostroma.integration.body_limit import MIB, BodyLimitMiddleware
 from mnemostroma.ipc_pool import IPCPool
 
 logger     = logging.getLogger("mnemostroma.http_proxy")
@@ -96,7 +98,7 @@ def _get_or_create_sid(request: Request) -> tuple[str, bool]:
         if sid := request.headers.get(h):
             return sid, False
     if gkey := request.headers.get("x-goog-api-key"):
-        return "proxy_" + gkey[:16], True
+        return "proxy_" + hashlib.sha256(gkey.encode()).hexdigest()[:16], True
     return "proxy_" + uuid.uuid4().hex[:16], True
 
 
@@ -111,7 +113,8 @@ def _last_user_text(messages: list) -> str:
             return c[:500]
         if isinstance(c, list):
             return " ".join(
-                b.get("text", "") for b in c if b.get("type") == "text"
+                str(b.get("text", "")) for b in c
+                if isinstance(b, dict) and b.get("type") == "text"
             )[:500]
     return ""
 
@@ -160,31 +163,58 @@ async def _inject_memory(body: dict, sid: str) -> dict:
     if isinstance(sys_prompt, list):
         body["system"] = sys_prompt + [{"type": "text", "text": f"\n\n{xml}"}]
     else:
-        body["system"] = (sys_prompt + "\n\n" + xml).strip()
+        body["system"] = (str(sys_prompt or "") + "\n\n" + xml).strip()
     return body
 
 
 # ── Observer feed (via Outbox, fail-open) ─────────────────────────────
 
-async def _observe(text: str, sid: str) -> None:
-    if not text or len(text.strip()) < 20:
-        return
-    await _cb_observe.call(
+_MIN_OBSERVE_CHARS = 20
+
+
+async def _observe(text: str, sid: str) -> bool:
+    """Queue text for the Observer; False if it was skipped or not accepted."""
+    if not text or len(text.strip()) < _MIN_OBSERVE_CHARS:
+        return False
+    result = await _cb_observe.call(
         _pool.call,
         "outbox_put",
         {"session_id": sid, "text": text},
         fallback=None,  # fail-open: data loss on total daemon failure
     )
+    return result is not None
 
 
 # ── Proxy handlers ────────────────────────────────────────────────────
 
-async def proxy_messages(request: Request) -> Response:
-    raw = await request.body()
+async def _read_body(request: Request) -> dict | Response:
+    """Parse the request as a JSON object, or return the 400 response to send."""
     try:
-        body = json.loads(raw)
-    except json.JSONDecodeError:
+        body = json.loads(await request.body())
+    except (ValueError, RecursionError):
         return Response("Bad JSON", status_code=400)
+    if not isinstance(body, dict):
+        return Response("Request body must be a JSON object", status_code=400)
+    messages = body.get("messages", [])
+    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+        return Response("'messages' must be a list of objects", status_code=400)
+    return body
+
+
+def _upstream_error(error: httpx.HTTPError) -> Response:
+    status = 504 if isinstance(error, httpx.TimeoutException) else 502
+    logger.warning("upstream request failed: %s", type(error).__name__)
+    return Response(
+        json.dumps({"error": "upstream request failed"}),
+        status_code=status,
+        media_type="application/json",
+    )
+
+
+async def proxy_messages(request: Request) -> Response:
+    body = await _read_body(request)
+    if isinstance(body, Response):
+        return body
 
     sid, is_new = _get_or_create_sid(request)
     body        = await _inject_memory(body, sid)
@@ -203,11 +233,9 @@ async def proxy_messages(request: Request) -> Response:
 
 
 async def proxy_gemini(request: Request) -> Response:
-    raw = await request.body()
-    try:
-        body = json.loads(raw)
-    except json.JSONDecodeError:
-        return Response("Bad JSON", status_code=400)
+    body = await _read_body(request)
+    if isinstance(body, Response):
+        return body
 
     sid, is_new = _get_or_create_sid(request)
     # Gemini streaming uses streamGenerateContent in the URL path
@@ -227,11 +255,9 @@ async def proxy_gemini(request: Request) -> Response:
 
 async def proxy_gemini_oai(request: Request) -> Response:
     """OpenAI-compatible endpoint → Google generativelanguage.googleapis.com/v1beta/openai"""
-    raw = await request.body()
-    try:
-        body = json.loads(raw)
-    except json.JSONDecodeError:
-        return Response("Bad JSON", status_code=400)
+    body = await _read_body(request)
+    if isinstance(body, Response):
+        return body
 
     sid, is_new = _get_or_create_sid(request)
     streaming   = body.get("stream", False)
@@ -247,7 +273,10 @@ async def proxy_gemini_oai(request: Request) -> Response:
 
 async def _handle_simple(client, path, body, headers, sid, extra, provider) -> Response:
     for attempt in range(3):
-        resp = await client.post(path, json=body, headers=headers)
+        try:
+            resp = await client.post(path, json=body, headers=headers)
+        except httpx.HTTPError as e:
+            return _upstream_error(e)
         if resp.status_code < 500 or attempt == 2:
             break
         await asyncio.sleep(1 + attempt * 2)
@@ -268,7 +297,8 @@ async def _handle_simple(client, path, body, headers, sid, extra, provider) -> R
         pass
     out = {
         k: v for k, v in resp.headers.items()
-        if k.lower() not in ("content-encoding", "transfer-encoding")
+        # resp.content is already decompressed, so the upstream length no longer applies
+        if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
     }
     out.update(extra)
     return Response(
@@ -279,18 +309,22 @@ async def _handle_simple(client, path, body, headers, sid, extra, provider) -> R
     )
 
 
-async def _handle_stream(client, path, body, headers, sid, extra, provider) -> StreamingResponse:
+async def _handle_stream(client, path, body, headers, sid, extra, provider) -> Response:
     collected: list[str] = []
+
+    for attempt in range(3):
+        stream_ctx = client.stream("POST", path, json=body, headers=headers)
+        try:
+            resp = await stream_ctx.__aenter__()
+        except httpx.HTTPError as e:
+            return _upstream_error(e)
+        if resp.status_code < 500 or attempt == 2:
+            break
+        await stream_ctx.__aexit__(None, None, None)
+        await asyncio.sleep(1 + attempt * 2)
 
     async def generate() -> AsyncIterator[bytes]:
         try:
-            for attempt in range(3):
-                stream_ctx = client.stream("POST", path, json=body, headers=headers)
-                resp = await stream_ctx.__aenter__()
-                if resp.status_code < 500 or attempt == 2:
-                    break
-                await stream_ctx.__aexit__(None, None, None)
-                await asyncio.sleep(1 + attempt * 2)
             try:
                 async for chunk in resp.aiter_bytes():
                     # Parse SSE to collect text
@@ -326,7 +360,8 @@ async def _handle_stream(client, path, body, headers, sid, extra, provider) -> S
 
     return StreamingResponse(
         generate(),
-        media_type="text/event-stream",
+        status_code=resp.status_code,
+        media_type=resp.headers.get("content-type", "text/event-stream"),
         headers={
             "Cache-Control":    "no-cache",
             "X-Accel-Buffering": "no",
@@ -357,19 +392,24 @@ async def capture(request: Request) -> Response:
     except Exception:
         return Response('{"error":"Invalid JSON"}', status_code=400, media_type="application/json")
 
-    text = data.get("text")
-    if not text:
-        return Response('{"error":"Field \'text\' is required"}', status_code=400, media_type="application/json")
+    text = data.get("text") if isinstance(data, dict) else None
+    if not text or not isinstance(text, str):
+        return Response('{"error":"Field \'text\' must be a non-empty string"}', status_code=400, media_type="application/json")
 
     sid = data.get("session_id") or data.get("sid")
     if not sid:
         sid, _ = _get_or_create_sid(request)
 
-    asyncio.create_task(_observe(text, sid))
-    return Response(
-        json.dumps({"status": "captured", "session_id": sid}),
-        media_type="application/json"
-    )
+    status_code = 200
+    reply = {"status": "captured", "session_id": sid}
+    if len(text.strip()) < _MIN_OBSERVE_CHARS:
+        reply["status"] = "skipped"
+        reply["reason"] = f"text is shorter than {_MIN_OBSERVE_CHARS} characters"
+    elif not await _observe(text, str(sid)):
+        status_code = 503
+        reply["status"] = "failed"
+        reply["reason"] = "daemon did not accept the text"
+    return Response(json.dumps(reply), status_code=status_code, media_type="application/json")
 
 
 # ── App ───────────────────────────────────────────────────────────────
@@ -385,6 +425,8 @@ app = Starlette(
         Route("/capture",                   capture,        methods=["POST"]),
     ],
 )
+# LLM requests may carry images, hence the generous ceiling.
+app.add_middleware(BodyLimitMiddleware, max_bytes=32 * MIB)
 
 
 def _make_socket(port: int) -> socket.socket:

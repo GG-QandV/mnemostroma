@@ -145,7 +145,7 @@ class UpstreamRouter:
             )
         except httpx.TimeoutException as e:
             raise UpstreamDispatchError("upstream timeout", status_code=504) from e
-        except httpx.ConnectError as e:
+        except httpx.HTTPError as e:
             raise UpstreamDispatchError("upstream connection failed", status_code=502) from e
 
         if resp.status_code >= 400:
@@ -155,7 +155,10 @@ class UpstreamRouter:
             if self._limits.expose_upstream_errors and body:
                 detail = f"{detail}: {body[:500]}"
             raise UpstreamDispatchError(detail, status_code=resp.status_code)
-        return resp.json()
+        try:
+            return resp.json()
+        except ValueError as e:
+            raise UpstreamDispatchError("upstream returned a non-JSON response", status_code=502) from e
 
     async def dispatch_stream(
         self, request: GatewayRequest, memory_text: str | None
@@ -185,5 +188,5 @@ class UpstreamRouter:
                     yield chunk
         except httpx.TimeoutException as e:
             raise UpstreamDispatchError("upstream stream timeout", status_code=504) from e
-        except httpx.ConnectError as e:
+        except httpx.HTTPError as e:
             raise UpstreamDispatchError("upstream connection failed", status_code=502) from e

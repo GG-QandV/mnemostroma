@@ -75,6 +75,10 @@ def check_localhost(request: Request) -> bool:
 # The loopback address alone proves nothing: web pages in the owner's browser
 # reach it, and so does every request a tunnel forwards from the internet.
 EXTENSION_ORIGIN_REGEX = r"^(chrome|moz|safari-web)-extension://.+$"
+# Browser origins allowed to read responses: extensions and local tools.
+LOCAL_CORS_ORIGIN_REGEX = (
+    r"^((chrome|moz|safari-web)-extension://.+|https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?)$"
+)
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 _FORWARDING_HEADERS = ("x-forwarded-for", "x-forwarded-host", "x-real-ip",
                        "cf-connecting-ip", "forwarded")
@@ -132,6 +136,41 @@ class PrivateNetworkAccessMiddleware(BaseHTTPMiddleware):
             response.headers["Access-Control-Allow-Private-Network"] = "true"
         return response
 
+# ── Shared request / result shaping ────────────────────────────────────
+
+def observe_fields(data: Any) -> tuple[str | None, str | None]:
+    """(session_id, text) from an /observe body; None for anything not a string."""
+    if not isinstance(data, dict):
+        return None, None
+    session_id, text = data.get("session_id"), data.get("text")
+    return (
+        session_id if isinstance(session_id, str) else None,
+        text if isinstance(text, str) else None,
+    )
+
+
+def tool_failure(exc: Exception) -> RuntimeError:
+    """What an MCP client may see. Raising it makes the SDK set isError."""
+    safe = isinstance(exc, (ValueError, RuntimeError, ConnectionError, TimeoutError))
+    if isinstance(exc, KeyError):
+        message = f"missing required argument: {exc}"
+    else:
+        message = str(exc) if safe else "internal error"
+    return RuntimeError(json.dumps({"error": message}, ensure_ascii=False))
+
+
+def tool_result_text(result: Any) -> str:
+    """JSON text of a tool result; an {"error": ...} result is raised as a failure."""
+    text = json.dumps(
+        result if isinstance(result, (dict, list)) else {"result": result},
+        default=str,
+        ensure_ascii=False,
+    )
+    if isinstance(result, dict) and "error" in result:
+        raise RuntimeError(text)
+    return text
+
+
 # ── IPC Client with Timeouts ───────────────────────────────────────────
 
 _msg_id_counter = itertools.count(1)
@@ -165,6 +204,14 @@ if sys.platform == "win32":
         )
         writer = asyncio.StreamWriter(transport, protocol, reader, loop)
         return reader, writer
+
+class IPCToolError(RuntimeError):
+    """An error reply from the daemon; `code` is set for caller mistakes."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
 
 async def safe_ipc_call(tool: str, args: dict[str, Any], timeout: float = 5.0) -> Any:
     """Send one request to the daemon IPC socket/pipe, with explicit timeout.
@@ -216,7 +263,7 @@ async def safe_ipc_call(tool: str, args: dict[str, Any], timeout: float = 5.0) -
         response: dict[str, Any] = json.loads(line.decode())
 
         if "error" in response:
-            raise RuntimeError(response["error"])
+            raise IPCToolError(response["error"], response.get("code"))
         return response.get("result")
     except TimeoutError as te:
         raise TimeoutError(f"Mnemostroma daemon IPC call timed out after {timeout} seconds") from te
