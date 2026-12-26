@@ -1,3 +1,9 @@
+## Unreleased
+
+### Fixed
+- **fix(tools)**: `content_search` respects `top_k`; before, it always returned up to 5 results.
+- **fix(tools)**: `ctx_help` no longer advertises the `section` argument, which did nothing.
+
 ## 2.6.10 — 2026-12-25
 
 ### Fixed

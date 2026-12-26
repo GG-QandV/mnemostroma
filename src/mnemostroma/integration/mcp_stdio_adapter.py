@@ -106,7 +106,7 @@ _TOOLS = [
                 "query": {"type": "string"},
                 "project_id": {"type": "string"},
                 "status": {"type": "string", "default": "active"},
-                "top_k": {"type": "integer", "default": 5},
+                "top_k": {"type": "integer", "default": 5, "minimum": 1},
             },
             "required": ["query"],
         },
@@ -162,9 +162,7 @@ _TOOLS = [
         "description": "Returns a brief markdown cheat sheet on when and how to use Mnemostroma tools.",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "section": {"type": "string"}
-            }
+            "properties": {}
         },
     },
 ]

@@ -763,7 +763,7 @@ class Conductor:
             return await content_search(query=args["query"], ctx=ctx,
                                         project_id=args.get("project_id"),
                                         status=args.get("status", "active"),
-                                        top_k=args.get("topk", 5))
+                                        top_k=args.get("top_k") or 5)
         # DISABLED content_get — API minimization 2026-04-28
         # if name == "content_get":
         #     from mnemostroma.tools.content import content_get

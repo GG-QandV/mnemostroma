@@ -58,7 +58,7 @@ async def content_search(
         return []
 
     async with ctx.index_lock:
-        labels, _ = ctx.content_index.knn_query(query_vec, k=min(top_k * 4, 50))
+        labels, _ = ctx.content_index.knn_query(query_vec, k=max(top_k, min(top_k * 4, 50)))
 
     # Resolve labels → content_id keys
     content_ids_seen = set()
