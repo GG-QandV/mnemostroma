@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
+"""Automatic copies of the database: one a day, the last two are kept."""
 import asyncio
+import contextlib
 import logging
+import os
+import re
 import sqlite3
 import time as _time
 from datetime import datetime
@@ -12,159 +16,156 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("mnemostroma.backup")
 
-class BackupWorker:
-    """Implement periodic SQLite database dumps as defined in FLASH-PATCH-20260415-B.
-    
-    Triggered periodically based on daemon start time (not cron-schedule).
-    Records results to db_snapshots table.
+KEEP = 2
+_NAME = re.compile(r"mnemo_(\d{8}_\d{6})\.db")  # nothing else in the directory is ours to delete
+_CHECK_SEC = 900  # the clock is looked at this often: a timer stands still while a laptop sleeps
+_START_DELAY_SEC = 60  # not while the daemon is still loading
+_RETRY_SEC = 3600
+
+
+def _taken_at(copy: Path) -> float:
+    return datetime.strptime(_NAME.fullmatch(copy.name)[1], "%Y%m%d_%H%M%S").timestamp()
+
+
+def list_copies(directory: Path) -> list[Path]:
+    """Automatic copies, the newest first."""
+    found = []
+    for path in directory.glob("mnemo_*.db"):
+        with contextlib.suppress(TypeError, ValueError):  # not a name of ours
+            found.append((_taken_at(path), path))
+    return [path for _, path in sorted(found, reverse=True)]
+
+
+def _count_sessions(copy: Path) -> int | None:
+    """None if the copy cannot be read."""
+    try:
+        # immutable: reading must not leave -wal and -shm files next to the copy
+        with contextlib.closing(sqlite3.connect(f"{copy.as_uri()}?immutable=1", uri=True)) as db:
+            return db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+    except sqlite3.Error as e:
+        logger.warning("BackupWorker: unreadable copy %s: %s", copy.name, e)
+        return None
+
+
+def make_copy(db_path: Path, directory: Path) -> Path:
+    """Copy the database and verify the copy. A damaged one raises and leaves nothing behind."""
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"mnemo_{datetime.now():%Y%m%d_%H%M%S}.db"
+    part = target.with_suffix(".part")
+    try:
+        part.touch(mode=0o600)
+        with contextlib.closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as src, \
+                contextlib.closing(sqlite3.connect(part)) as dst:
+            src.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")  # one file, without -wal and -shm
+            verdict = dst.execute("PRAGMA integrity_check").fetchone()[0]
+            if verdict != "ok":
+                raise RuntimeError(f"the copy is damaged: {verdict}")
+            dst.execute("SELECT COUNT(*) FROM sessions").fetchone()
+        os.replace(part, target)
+    finally:
+        _remove(part)
+    return target
+
+
+def _remove(copy: Path) -> None:
+    for name in (copy.name, f"{copy.name}-wal", f"{copy.name}-shm", f"{copy.name}-journal"):
+        copy.with_name(name).unlink(missing_ok=True)
+
+
+def evict(new: Path) -> list[Path]:
+    """Leave ``new`` and one older copy; returns what was removed.
+
+    The older one is the latest that can be read. If the database has suddenly lost most of
+    its sessions, it is the fullest one: daily copies of an emptied database must not push
+    out the last good copy.
     """
+    older = [(copy, _count_sessions(copy)) for copy in list_copies(new.parent) if copy != new]
+    readable = [(copy, count) for copy, count in older if count is not None]
+    keep = {new, *(copy for copy, _ in readable[:KEEP - 1])}
+    if readable:
+        fullest, most = max(readable, key=lambda item: item[1])
+        now = _count_sessions(new) or 0
+        if now * 2 < most:
+            keep = {new, fullest}
+            logger.warning(
+                "BackupWorker: the database has %d sessions, the copy %s has %d; that copy is kept",
+                now, fullest.name, most,
+            )
+    removed = [copy for copy, _ in older if copy not in keep]
+    for copy in removed:
+        _remove(copy)
+    for leftover in new.parent.glob("mnemo_*.part*"):  # the daemon was killed while copying
+        leftover.unlink(missing_ok=True)
+    return removed
+
+
+class BackupWorker:
+    """Copies the database when the last copy is older than the interval."""
 
     def __init__(self, ctx: "SystemContext"):
         self.ctx = ctx
-        self._running = False
         self._task: asyncio.Task | None = None
-        self.interval_sec = getattr(ctx.config.storage, "backup_interval_hours", 3) * 3600
+        self.interval_sec = getattr(ctx.config.storage, "backup_interval_hours", 24) * 3600
+        self.directory = Path.home() / ".mnemostroma" / "backups"
 
     async def start(self) -> None:
-        """Start the background backup loop.
-
-        On startup, checks if there are unbackedup records older than the interval.
-        If yes → backup immediately. Otherwise → wait for next interval.
-        """
+        """Start the background loop."""
         if self._task is not None:
             return
-        self._running = True
-
-        # Check if immediate backup is needed (unbackedup records older than interval)
-        should_backup_now = await self._check_unbackedup_records()
-
-        async def _startup_aware_loop():
-            if should_backup_now:
-                try:
-                    await self._do_backup()
-                    logger.info("BackupWorker: immediate backup triggered (unbackedup records detected)")
-                except Exception as e:
-                    logger.error("BackupWorker: immediate backup failed: %s", e, exc_info=True)
-
-            # Continue with normal periodic backups
-            await self._loop()
-
-        self._task = asyncio.create_task(_startup_aware_loop(), name="backup_worker")
+        self._task = asyncio.create_task(self._loop(), name="backup_worker")
         logger.info("BackupWorker started (interval=%.1fh)", self.interval_sec / 3600)
 
-    async def _check_unbackedup_records(self) -> bool:
-        """Check if there are records older than backup interval that were not backed up.
-
-        Returns:
-            True if immediate backup should be triggered, False otherwise.
-        """
-        try:
-            # Get last backup timestamp from db_snapshots
-            last_backup_row = await self.ctx.db.execute(
-                "SELECT MAX(ts) FROM db_snapshots"
-            )
-            last_backup_ts = await last_backup_row.fetchone()
-            last_backup_ts = last_backup_ts[0] if last_backup_ts and last_backup_ts[0] else 0
-
-            # Get earliest session created_at
-            earliest_session = await self.ctx.db.execute(
-                "SELECT MIN(created_at) FROM sessions"
-            )
-            earliest_ts_row = await earliest_session.fetchone()
-            earliest_ts = earliest_ts_row[0] if earliest_ts_row and earliest_ts_row[0] else int(_time.time())
-
-            # Check if earliest unbackedup record is older than interval
-            now = int(_time.time())
-            oldest_unbackedup = min(earliest_ts, last_backup_ts)
-
-            # If there's a gap between last backup and earliest record, and it's >= interval
-            if earliest_ts > last_backup_ts and (now - earliest_ts) >= self.interval_sec:
-                logger.info(
-                    "BackupWorker: unbackedup records detected (oldest: %d, age: %.1fh)",
-                    earliest_ts,
-                    (now - earliest_ts) / 3600,
-                )
-                return True
-
-            return False
-        except Exception as e:
-            logger.debug("BackupWorker: check_unbackedup_records failed: %s", e)
-            return False
-
     async def stop(self) -> None:
-        """Stop the background backup loop."""
-        self._running = False
+        """Stop the background loop."""
         if self._task:
             self._task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._task
-            except asyncio.CancelledError:
-                pass
             self._task = None
             logger.info("BackupWorker stopped")
 
+    def _due_in(self) -> float:
+        """Seconds until the next copy, by the clock and the last copy, not by our start."""
+        now = _time.time()
+        # A copy "from the future" (the clock was wrong once) must not stop the copying.
+        last = max((t for t in map(_taken_at, list_copies(self.directory)) if t <= now), default=0)
+        return max(last + self.interval_sec - now, 0)
+
     async def _loop(self) -> None:
-        while self._running:
-            # Shift the first backup to 'interval' after start
-            await asyncio.sleep(self.interval_sec)
-            try:
-                await self._do_backup()
-            except Exception as e:
-                logger.error("BackupWorker: backup failed: %s", e, exc_info=True)
+        await asyncio.sleep(_START_DELAY_SEC)
+        while True:
+            pause = min(self._due_in(), _CHECK_SEC)
+            if not pause:
+                try:
+                    await self._do_backup()
+                    pause = _CHECK_SEC
+                except Exception as e:
+                    logger.error("BackupWorker: backup failed: %s", e, exc_info=True)
+                    pause = _RETRY_SEC
+            await asyncio.sleep(pause)
 
     async def _do_backup(self) -> None:
-        """Perform actual DB backup and record metrics."""
-        # 1. Flush pending writes
-        if hasattr(self.ctx, "persistence"):
+        """Save what is queued, copy, verify, and only then drop the oldest copy."""
+        if self.ctx.persistence:
             await self.ctx.persistence.flush()
+        db_path = Path(getattr(self.ctx, "db_path", None) or self.directory.parent / "mnemostroma.db").resolve()
 
-        backup_dir = Path.home() / ".mnemostroma" / "backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
+        copy = await asyncio.to_thread(make_copy, db_path, self.directory)
+        removed = await asyncio.to_thread(evict, copy)
+        size_mb = copy.stat().st_size / (1024 * 1024)
+        logger.info("BackupWorker: backup complete → %s (%.2f MB), removed: %s",
+                    copy.name, size_mb, ", ".join(p.name for p in removed) or "nothing")
+        await self._record(size_mb, db_path)
 
-        # 2. Cleanup warning for old files
-        now = _time.time()
-        for f in backup_dir.glob("mnemo_*.db"):
-            if now - f.stat().st_mtime > 30 * 86400:
-                logger.warning("BackupWorker: old backup found (>30d): %s", f.name)
-
-        # 3. Perform backup
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        dest = backup_dir / f"mnemo_{ts}.db"
-        
-        # Get source path from config or session
-        db_path = getattr(self.ctx, "db_path", None)
-        if not db_path:
-            # Fallback to default if not wired explicitly in ctx
-            db_path = Path.home() / ".mnemostroma" / "mnemostroma.db"
-        else:
-            db_path = Path(db_path)
-
-        def _sync_backup():
-            with sqlite3.connect(db_path) as src, sqlite3.connect(dest) as dst:
-                src.backup(dst)
-
-        await asyncio.to_thread(_sync_backup)
-        
-        # 4. Record to db_snapshots
-        db_size_mb = dest.stat().st_size / (1024 * 1024)
-        logs_size_mb = 0.0
-        
-        logs_path = getattr(self.ctx.config.logging, "db_path", "logs.db")
-        # Handle relative/absolute logs path
-        lp = Path(logs_path)
-        if not lp.is_absolute():
-            lp = db_path.parent / lp
-            
-        if lp.exists():
-            logs_size_mb = lp.stat().st_size / (1024 * 1024)
-
+    async def _record(self, size_mb: float, db_path: Path) -> None:
+        logs = db_path.parent / getattr(self.ctx.config.logging, "db_path", "logs.db")
+        logs_mb = logs.stat().st_size / (1024 * 1024) if logs.exists() else 0.0
         try:
-            # Use ctx.db (aiosqlite) to insert metrics
             await self.ctx.db.execute(
                 "INSERT INTO db_snapshots (ts, db_size_mb, logs_size_mb) VALUES (?, ?, ?)",
-                (int(_time.time()), round(db_size_mb, 2), round(logs_size_mb, 2))
+                (int(_time.time()), round(size_mb, 2), round(logs_mb, 2)),
             )
             await self.ctx.db.commit()
-            logger.info("BackupWorker: backup complete → %s (%.2f MB)", dest.name, db_size_mb)
         except Exception as e:
             logger.error("BackupWorker: failed to record snapshot metrics: %s", e)

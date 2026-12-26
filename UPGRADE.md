@@ -1,8 +1,16 @@
-## Upgrading to v2.6.12 (Current)
+## Upgrading to v2.6.13 (Current)
 
 ### What changed for you
 
-New in v2.6.12:
+New in v2.6.13:
+
+- **Only the last two automatic copies of the database are kept.** About a minute after the first start
+  the older ones are deleted: files named `mnemo_<date>_<time>.db` in `~/.mnemostroma/backups`. Move a copy
+  you want to keep to another directory before the update.
+- **One copy a day is the new default, but your interval stays as it was** (3 hours by default). The step
+  `mnemostroma db-dump-time 24` below changes it. Without it the two copies cover only a few hours.
+
+If you come from v2.6.11 or earlier, also:
 
 - **Search by meaning works again in installations made since 15 December 2026.** Updating replaces the
   incompatible `tokenizers` 1.0. Notes saved meanwhile need one more command after the update, with the
@@ -40,9 +48,10 @@ Back up first, then update the package and the service files:
 ```bash
 mnemostroma tunnel stop
 mnemostroma off
-cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.12
-~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.12"
+cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.13
+~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.13"
 mnemostroma service install     # keeps a .bak of unit files that differ
+mnemostroma db-dump-time 24     # one copy of the database a day
 mnemostroma on
 mnemostroma status
 ```

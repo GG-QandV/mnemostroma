@@ -1,3 +1,15 @@
+## 2.6.13 — 2026-12-26
+
+The daily copy of the database is made reliably.
+
+### Fixed
+- Automatic copies of the database were not made when the daemon was restarted more often than the interval. The time now counts from the last copy.
+
+### Changed
+- One automatic copy a day, the last two are kept. A new copy is verified before it replaces the oldest one. Older `mnemo_*.db` files in `~/.mnemostroma/backups` are removed.
+- An existing installation keeps its interval (3 hours by default before). `mnemostroma db-dump-time 24` changes it.
+- If the database has suddenly lost most of its sessions, the last full copy is kept.
+
 ## 2.6.12 — 2026-12-26
 
 Installation works again: on every system with fresh libraries, and on Windows and macOS with autostart.

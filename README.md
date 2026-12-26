@@ -2,14 +2,14 @@
 
 ### The memory layer for AI agents
 
-![Version](https://img.shields.io/badge/version-v2.6.12-blue)
+![Version](https://img.shields.io/badge/version-v2.6.13-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![Tests](https://img.shields.io/badge/tests-1899%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-FSL--1.1--MIT-lightgrey)
 
 > *μνήμη (mnḗmē, memory) + στρῶμα (strôma, layer) — the substrate everything rests on.*
 
-> **v2.6.12 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.6.13 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 > **NEW:** Gateway Provider Dispatch — OpenAI-compatible non-streaming Chat Completions with memory injection, observation, admission control and response normalization. See [GATEWAY_PROVIDER.md](./docs/GATEWAY_PROVIDER.md).
 
 ---
@@ -165,7 +165,7 @@ This is not a database with TTL. This is how human memory works.
 
 ## Status
 
-**Current:** v2.6.12 | 2026-12-26
+**Current:** v2.6.13 | 2026-12-26
 
 | Component | Status |
 |---|---|
@@ -197,7 +197,7 @@ This is not a database with TTL. This is how human memory works.
 
 **Requires Python 3.12, 3.13 or 3.14** (Intel Macs: 3.12 or 3.13)
 
-> **v2.6.12 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.6.13 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 
 ---
 
@@ -389,6 +389,9 @@ This script handles:
 - Syncing and unpacking the browser extension
 - Dependency synchronization via `uv` (or `pip`)
 - Service restoration and startup (including the Tunnel and UI)
+
+Coming from v2.6.12 or earlier? Run `mnemostroma db-dump-time 24` before you start it again: one automatic
+copy of the database a day, the last two are kept. See [UPGRADE.md](UPGRADE.md).
 
 ---
 
@@ -935,7 +938,7 @@ Cloud Sync, Subconscious Layer (personalized models), Shared Experience, and Tea
 ---
 
 *Mnemostroma — the memory layer for AI agents*
-*offline · ~100MB working / 1050MB peak · ~20ms · 3254 tests · v2.6.12*
+*offline · ~100MB working / 1050MB peak · ~20ms · 3271 tests · v2.6.13*
 
 # [mnemostroma-protocol]
 
