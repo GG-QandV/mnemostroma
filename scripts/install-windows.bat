@@ -40,6 +40,16 @@ echo.
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\mnemo-install.ps1"
 
+if %ERRORLEVEL% NEQ 0 (
+    echo.
+    echo  ==========================================
+    echo  INSTALLATION FAILED. See the error above.
+    echo  ==========================================
+    echo.
+    pause
+    exit /b 1
+)
+
 echo.
 echo  ==========================================
 echo  Done. You can close this window.

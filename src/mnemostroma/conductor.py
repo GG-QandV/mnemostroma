@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os as _os
+import sys
 import threading
 import time as _time
 from pathlib import Path
@@ -838,6 +839,8 @@ class Conductor:
 
     def _start_tray_detached(self) -> None:
         """Manage the tray icon via systemd user service."""
+        if sys.platform != "linux":
+            return
         import subprocess
         async def _delayed_start():
             await asyncio.sleep(5)

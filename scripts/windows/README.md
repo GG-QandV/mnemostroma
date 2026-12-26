@@ -1,6 +1,6 @@
 # Mnemostroma Daemon Installation — Windows (Task Scheduler)
 
-Self-hosted Task Scheduler task for Mnemostroma daemon.
+Task Scheduler tasks for the Mnemostroma daemon, proxy and watchdog.
 
 ## Files
 
@@ -28,26 +28,24 @@ cd C:\path\to\mnemostroma
 ```
 
 This will:
-1. Check that Python venv exists at `%USERPROFILE%\.mnemostroma\venv\Scripts\python.exe`
-2. Register "Mnemostroma Daemon" task in Task Scheduler
-3. Start the daemon immediately
+1. Create `%USERPROFILE%\.mnemostroma\venv` with Python 3.12, 3.13 or 3.14 and install Mnemostroma
+2. Run `mnemostroma setup` (config, models, certificates)
+3. Register the tasks "Mnemostroma Daemon", "Mnemostroma Proxy" and "Mnemostroma Watchdog" and start them
+
+With Mnemostroma already installed, `mnemostroma service install` does step 3 alone.
 
 ## Management
 
-**Command line (PowerShell):**
 ```powershell
-# Start
-Start-ScheduledTask -TaskName "Mnemostroma Daemon"
+mnemostroma on       # start
+mnemostroma off      # stop; the daemon saves its queue first
+mnemostroma status
 
-# Stop
-Stop-ScheduledTask -TaskName "Mnemostroma Daemon"
-
-# View status
-Get-ScheduledTaskInfo -TaskName "Mnemostroma Daemon"
-
-# Uninstall
-Unregister-ScheduledTask -TaskName "Mnemostroma Daemon" -Confirm:$false
+# Remove the autostart
+'Daemon','Proxy','Watchdog' | ForEach-Object { Unregister-ScheduledTask -TaskName "Mnemostroma $_" -Confirm:$false }
 ```
+
+Do not stop the daemon with `Stop-ScheduledTask`: it is killed at once and loses what was not saved.
 
 **GUI:**
 ```powershell
@@ -60,6 +58,6 @@ Then navigate to: Task Scheduler Library → Mnemostroma Daemon
 
 - User-level task (visible only to current user)
 - Trigger: At logon (on user login)
-- Restart: 999 times, every 5 seconds if crashed
-- Socket location: `%USERPROFILE%\.mnemostroma\daemon.sock`
-- Logs: check Windows Event Viewer or run `python -m mnemostroma status` after restart
+- Restart: after a crash, in one minute
+- Channel: named pipe `\\.\pipe\mnemostroma`
+- Logs: `daemon.log`, `proxy.log`, `watchdog.log` in `%USERPROFILE%\.mnemostroma`

@@ -15,6 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from mnemostroma.config import Config
+from mnemostroma.ipc_channel import channel_exists, open_channel
 
 logger = logging.getLogger("mnemostroma.watchdog")
 
@@ -27,6 +28,7 @@ _CONFIG_PATH    = _MNEMO_DIR / "config.json"
 
 # Default fallback values (will be overwritten by config.json)
 HEARTBEAT_TIMEOUT = 120
+_SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows has one way to kill
 PROXY_TIMEOUT     = 5
 CHECK_INTERVAL    = 15
 STARTUP_FAILSAFE  = 100
@@ -55,11 +57,11 @@ def _heartbeat_ok(timeout: int) -> bool:
 
 async def _socket_responsive() -> bool:
     """Checks that the socket accepts connections."""
-    if not _SOCKET_PATH.exists():
+    if not channel_exists(_SOCKET_PATH):
         return False
     try:
         _, w = await asyncio.wait_for(
-            asyncio.open_unix_connection(str(_SOCKET_PATH)),
+            open_channel(_SOCKET_PATH),
             timeout=2.0,
         )
         w.close()
@@ -139,7 +141,7 @@ def _is_ours(pid: int) -> bool:
         return False
 
 
-def _kill(pid_file: Path, sig: signal.Signals = signal.SIGKILL) -> None:
+def _kill(pid_file: Path, sig: signal.Signals = _SIGKILL) -> None:
     try:
         pid = int(pid_file.read_text().strip())
         if not _is_ours(pid):
@@ -189,7 +191,7 @@ def _kill_all_daemon_instances(known_pid: int | None = None) -> int:
         killed = 0
         for pid in pids:
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, _SIGKILL)
                 logger.warning(f"Killed daemon PID {pid}")
                 killed += 1
             except (ProcessLookupError, ValueError):
@@ -242,7 +244,7 @@ async def _check_daemon(hb_timeout: int) -> None:  # PATCH-WD-2026-05-17
     if not sock_ok:
         # Нет ни heartbeat ни сокета — полная недоступность
         logger.error("Daemon UNRESPONSIVE (no heartbeat + no socket) → SIGKILL")
-        _kill(_PID_DAEMON, signal.SIGKILL)
+        _kill(_PID_DAEMON, _SIGKILL)
         _kill_all_daemon_instances()
         _clean_socket()
         _stale_streak = 0
@@ -266,7 +268,7 @@ async def _check_daemon(hb_timeout: int) -> None:  # PATCH-WD-2026-05-17
             f"Daemon HANG confirmed (socket ok, heartbeat stale "
             f">{hb_timeout}s ×{_stale_streak}, HTTP dead) → SIGKILL"
         )
-        _kill(_PID_DAEMON, signal.SIGKILL)
+        _kill(_PID_DAEMON, _SIGKILL)
         _kill_all_daemon_instances()
         _clean_socket()
         _stale_streak = 0
@@ -294,7 +296,7 @@ async def _check_proxy(timeout: int) -> None:
         )
         return
     logger.warning(f"Proxy DOWN or HANG ({_proxy_streak} checks in a row) → SIGKILL")
-    _kill(_PID_PROXY, signal.SIGKILL)
+    _kill(_PID_PROXY, _SIGKILL)
     _proxy_streak = 0
 
 
@@ -307,7 +309,7 @@ async def _sweep_duplicates() -> None:
     # A stray daemon had replaced daemon.sock: the official one is alive but
     # unreachable, and its fresh heartbeat would hide that from _check_daemon.
     logger.warning("Socket dead after sweep → restarting the official daemon")
-    _kill(_PID_DAEMON, signal.SIGKILL)
+    _kill(_PID_DAEMON, _SIGKILL)
     _clean_socket()
 
 
@@ -364,7 +366,7 @@ def _check_stale_adapters(threshold_sec: int) -> None:
                 f"mcp_stdio_adapter PID {pid} stuck in T for {stalled_for:.0f}s → SIGKILL"
             )
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, _SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
             _stopped_adapters_seen_at.pop(pid, None)
@@ -440,8 +442,8 @@ async def run() -> None:
                     f"System failed to stabilize within {startup_failsafe}s "
                     f"(no heartbeat, no socket) → Emergency Exit"
                 )
-                _kill(_PID_DAEMON, signal.SIGKILL)
-                _kill(_PID_PROXY, signal.SIGKILL)
+                _kill(_PID_DAEMON, _SIGKILL)
+                _kill(_PID_PROXY, _SIGKILL)
                 return
 
         _notify_systemd()  # держать systemd WatchdogSec живым во время boot

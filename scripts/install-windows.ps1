@@ -81,40 +81,45 @@ if (-not $isAdmin) {
 }
 
 
-# -- STEP 1: Ensure Python 3.12+ ----------------------------------------------
+# -- STEP 1: Ensure Python 3.12-3.14 ----------------------------------------------
 
-function Test-PythonVersion($cmd) {
+# Upper limit: onnxruntime has no packages for Python 3.15 yet.
+function Test-PythonVersion($cmd, $cmdArgs) {
     $local:ErrorActionPreference = "SilentlyContinue"
     try {
-        $result = & $cmd -c "import sys; print(sys.version_info >= (3,12))" 2>$null
+        $result = & $cmd @cmdArgs -c "import sys; print((3,12) <= sys.version_info < (3,15))" 2>$null
         return ($result -eq "True")
     } catch {
         return $false
     }
 }
 
+# Returns the path of a suitable python.exe
 function Find-Python {
     $local:ErrorActionPreference = "SilentlyContinue"
-    foreach ($cmd in @("py", "python3", "python")) {
-        try {
-            if (Get-Command $cmd -ErrorAction SilentlyContinue) {
-                if (Test-PythonVersion $cmd) { return $cmd }
-            }
-        } catch {}
+    $candidates = @(
+        @("py", "-3.13"), @("py", "-3.12"), @("py", "-3.14"), @("py"), @("python3"), @("python")
+    )
+    foreach ($c in $candidates) {
+        $cmdArgs = @($c | Select-Object -Skip 1)
+        if (-not (Get-Command $c[0] -ErrorAction SilentlyContinue)) { continue }
+        if (Test-PythonVersion $c[0] $cmdArgs) {
+            return (& $c[0] @cmdArgs -c "import sys; print(sys.executable)")
+        }
     }
     return $null
 }
 
-Write-Host "[1/8] Checking Python 3.12+..."
+Write-Host "[1/8] Checking Python 3.12-3.14..."
 
 $pythonCmd = Find-Python
 
 if (-not $pythonCmd) {
-    Write-Host "  Python 3.12+ not found. Attempting install via winget..."
+    Write-Host "  Python 3.12-3.14 not found. Attempting install via winget..."
 
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         Exit-WithError "failed_no_python" @"
-Python 3.12+ is required and winget is not available.
+Python 3.12, 3.13 or 3.14 is required and winget is not available.
 
   Install Python manually: https://python.org/downloads
   Check 'Add Python to PATH' during installation.
@@ -154,7 +159,7 @@ Python was installed but is not yet in PATH for this session.
 }
 
 $pyVer = & $pythonCmd -c "import sys; print(str(sys.version_info.major)+'.'+str(sys.version_info.minor)+'.'+str(sys.version_info.micro))"
-$manifest.python_bin = (Get-Command $pythonCmd -ErrorAction SilentlyContinue).Source
+$manifest.python_bin = $pythonCmd
 Write-Host "  OK Python $pyVer ($pythonCmd)"
 
 
@@ -177,15 +182,24 @@ $manifest.git_version = $gitVer
 Write-Host "  OK Git $gitVer"
 
 
+# An update: a running daemon keeps its library files open, and pip could not replace them.
+if (Test-Path $venvMnemo) {
+    Write-Host ""
+    Write-Host "Stopping the running Mnemostroma..."
+    try { & $venvMnemo off } catch { Write-Host "  WARN $_" }
+}
+
+
 # -- STEP 3: Create venv ------------------------------------------------------
 
 Write-Host ""
 Write-Host "[3/8] Setting up virtual environment..."
 
-if (-not (Test-Path $venvPy)) {
+# A venv left by a failed installation may have a Python that is not supported.
+if (-not ((Test-Path $venvPy) -and (Test-PythonVersion $venvPy @()))) {
     Write-Host "  Creating venv at $venvDir ..."
     try {
-        & $pythonCmd -m venv $venvDir
+        & $pythonCmd -m venv --clear $venvDir
     } catch {
         Exit-WithError "failed_venv" "Failed to create virtual environment: $_"
     }
@@ -299,7 +313,6 @@ Write-Host "  OK Setup complete"
 Write-Host ""
 Write-Host "[7/8] Registering autostart service..."
 
-$registeredTasks = @()
 $serviceRegistered = $false
 $installDir = "$env:ProgramFiles\Mnemostroma"
 $targetExe = Join-Path $installDir "mnemostroma-service.exe"
@@ -383,66 +396,12 @@ if ($exeSource) {
 }
 
 if (-not $serviceRegistered) {
-    # Fallback to python virtualenv scheduler
-    Write-Host "  Running fallback: registering Task Scheduler tasks..."
-
-    function Register-MnemoTask($TaskName, $Argument, $DelaySeconds, $LogFile) {
-        $logPath = "$mnemoDir\$LogFile"
-
-        if ($Argument -eq "-m mnemostroma run") {
-            $action = New-ScheduledTaskAction `
-                -Execute $venvPy `
-                -Argument $Argument `
-                -WorkingDirectory $mnemoDir
-        } else {
-            $cmdArgs = "/c `"$venvPy`" $Argument >> `"$logPath`" 2>&1"
-            $action = New-ScheduledTaskAction `
-                -Execute "cmd.exe" `
-                -Argument $cmdArgs `
-                -WorkingDirectory $mnemoDir
-        }
-
-        $trigger = New-ScheduledTaskTrigger -AtLogOn
-        if ($DelaySeconds -gt 0) { $trigger.Delay = "PT${DelaySeconds}S" }
-
-        $settings = New-ScheduledTaskSettingsSet `
-            -RestartCount 999 `
-            -RestartInterval (New-TimeSpan -Seconds 5) `
-            -ExecutionTimeLimit ([TimeSpan]::Zero) `
-            -AllowStartIfOnBatteries `
-            -DontStopIfGoingOnBatteries
-
-        try {
-            Register-ScheduledTask `
-                -TaskName $TaskName `
-                -Action $action `
-                -Trigger $trigger `
-                -Settings $settings `
-                -RunLevel Limited `
-                -Force | Out-Null
-            Write-Host "  OK Registered fallback task: $TaskName"
-            return $true
-        } catch {
-            Write-Host "  WARN Could not register fallback task '$TaskName': $_"
-            return $false
-        }
+    Write-Host "  Registering Task Scheduler tasks..."
+    & $venvMnemo service install
+    if ($LASTEXITCODE -ne 0) {
+        Exit-WithError "failed_autostart" "Autostart was not registered (exit code $LASTEXITCODE). Start by hand: mnemostroma on"
     }
-
-    if (Register-MnemoTask "Mnemostroma Daemon"   "-m mnemostroma run"                    0  "daemon.log")   { $registeredTasks += "Mnemostroma Daemon" }
-    if (Register-MnemoTask "Mnemostroma Proxy"    "-m mnemostroma.integration.http_proxy" 20 "proxy.log")    { $registeredTasks += "Mnemostroma Proxy" }
-    if (Register-MnemoTask "Mnemostroma Watchdog" "-m mnemostroma.watchdog"               25 "watchdog.log") { $registeredTasks += "Mnemostroma Watchdog" }
-
-    $manifest.tasks = $registeredTasks
-
-    foreach ($taskName in $registeredTasks) {
-        try {
-            Start-ScheduledTask -TaskName $taskName
-        } catch {
-            Write-Host "  WARN Could not start '$taskName' now: $_"
-        }
-    }
-
-    Write-Host "  OK Fallback tasks started ($($registeredTasks.Count)/3)"
+    $manifest.tasks = @("Mnemostroma Daemon", "Mnemostroma Proxy", "Mnemostroma Watchdog")
 }
 
 

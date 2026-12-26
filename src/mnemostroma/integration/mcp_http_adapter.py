@@ -21,7 +21,6 @@ logger = logging.getLogger("mnemostroma.http_adapter")
 
 _MNEMO_DIR = Path.home() / ".mnemostroma"
 _SOCKET_PATH = _MNEMO_DIR / "daemon.sock"
-_PIPE_NAME = r"\\.\pipe\mnemostroma"
 _TOKEN_PATH = _MNEMO_DIR / "sse_token"
 
 from .common import (

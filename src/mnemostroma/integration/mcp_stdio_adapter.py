@@ -16,11 +16,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from mnemostroma.ipc_channel import MAX_LINE, open_channel
+
 logger = logging.getLogger("mnemostroma.mcp_adapter")
 
 _MNEMO_DIR            = Path.home() / ".mnemostroma"
 _SOCKET_PATH          = _MNEMO_DIR / "daemon.sock"
-_PIPE_NAME            = r"\\.\pipe\mnemostroma"
 _CURRENT_SESSION_FILE = _MNEMO_DIR / "current_session"
 
 _VERSION  = "1.11.0"
@@ -178,25 +179,9 @@ def _next_id() -> int:
     return _msg_id
 
 
-# Same ceiling as the IPC socket; the asyncio default (64 KiB) is too small for tool arguments.
-_MAX_LINE_BYTES = 16 * 1024 * 1024
-
-if sys.platform == "win32":
-    async def _open_connection() -> tuple:
-        loop = asyncio.get_running_loop()
-        reader = asyncio.StreamReader(limit=_MAX_LINE_BYTES)
-        protocol = asyncio.StreamReaderProtocol(reader)
-        transport, _ = await loop.create_pipe_connection(lambda: protocol, _PIPE_NAME)
-        writer = asyncio.StreamWriter(transport, protocol, reader, loop)
-        return reader, writer
-else:
-    async def _open_connection() -> tuple:
-        return await asyncio.open_unix_connection(str(_SOCKET_PATH), limit=_MAX_LINE_BYTES)
-
-
 async def _ipc_call(tool: str, args: dict) -> Any:
     try:
-        reader, writer = await _open_connection()
+        reader, writer = await open_channel(_SOCKET_PATH)
     except (FileNotFoundError, ConnectionRefusedError, OSError) as e:
         raise ConnectionError("Mnemostroma daemon not running. Start with: mnemostroma on") from e
 
@@ -323,10 +308,11 @@ async def main() -> None:
     # refuses to epoll fd=0, raising PermissionError deep inside an asyncio
     # callback — too late for try/except around the await to catch it.
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader(limit=_MAX_LINE_BYTES)
+    reader = asyncio.StreamReader(limit=MAX_LINE)
     try:
         st = os.stat(sys.stdin.fileno())
-        _stdin_is_pipe = stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode)
+        # The Windows loop needs an overlapped handle; the pipe an MCP client gives us is not one.
+        _stdin_is_pipe = sys.platform != "win32" and (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode))
     except Exception:
         _stdin_is_pipe = False
 
@@ -347,12 +333,12 @@ async def main() -> None:
         if use_pipe:
             try:
                 raw = await reader.readline()
-            except ValueError:  # line longer than _MAX_LINE_BYTES; it is discarded
+            except ValueError:  # line longer than MAX_LINE; it is discarded
                 _write(_err(None, -32600, "Request too large"))
                 continue
         else:
             # Fallback: read stdin line-by-line via executor (blocking I/O off the loop)
-            raw = await loop.run_in_executor(None, sys.stdin.readline)
+            raw = await loop.run_in_executor(None, getattr(sys.stdin, "buffer", sys.stdin).readline)
         if not raw:
             break
         await _process_line(raw)

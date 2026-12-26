@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from mnemostroma.integration.common import TOKEN, token_matches
+from mnemostroma.ipc_channel import MAX_LINE, PIPE_NAME, listen
 from mnemostroma.tool_args import ToolArgumentError
 
 logger = logging.getLogger("mnemostroma.ipc")
@@ -51,9 +52,7 @@ def _serialize(obj: Any) -> Any:
 
 _MNEMO_DIR = Path.home() / ".mnemostroma"
 SOCKET_PATH = _MNEMO_DIR / "daemon.sock"
-PIPE_NAME = r"\\.\pipe\mnemostroma"
 TCP_PORT = 8761  # fallback; 8762-8769 belong to the HTTP servers
-_MAX_LINE = 1024 * 1024 * 16
 _READY_FILE = _MNEMO_DIR / "daemon.ready"
 _CLOSE_TIMEOUT = 3.0  # seconds for in-flight requests to finish on shutdown
 
@@ -67,30 +66,20 @@ class IPCServer:
 
     def __init__(self, conductor: Any) -> None:
         self._conductor = conductor
-        self._server: asyncio.AbstractServer | None = None
+        self._server: Any = None  # asyncio server or a Windows pipe server
         self._tcp_token: str | None = None  # set when serving over TCP
         self._clients: dict[asyncio.Task, asyncio.StreamWriter] = {}
 
     async def serve(self) -> None:
         """Start the socket server and run until cancelled."""
         try:
-            if sys.platform == "win32":
-                self._server = await asyncio.start_server(
-                    self._handle_client, pipe=PIPE_NAME, limit=_MAX_LINE,
-                )
-                logger.info(f"IPC server listening on {PIPE_NAME}")
-            else:
-                SOCKET_PATH.parent.mkdir(parents=True, exist_ok=True)
-                SOCKET_PATH.unlink(missing_ok=True)
-                self._server = await asyncio.start_unix_server(
-                    self._handle_client, path=str(SOCKET_PATH), limit=_MAX_LINE,
-                )
-                logger.info(f"IPC server listening on {SOCKET_PATH}")
+            self._server = await listen(self._handle_client, SOCKET_PATH)
+            logger.info(f"IPC server listening on {PIPE_NAME if sys.platform == 'win32' else SOCKET_PATH}")
         except OSError as e:
             # Unlike the socket file, a TCP port is open to every local user: ask for the token.
             self._tcp_token = TOKEN
             self._server = await asyncio.start_server(
-                self._handle_client, host="127.0.0.1", port=TCP_PORT, limit=_MAX_LINE,
+                self._handle_client, host="127.0.0.1", port=TCP_PORT, limit=MAX_LINE,
             )
             logger.warning(f"IPC server listening on TCP 127.0.0.1:{TCP_PORT} (socket failed: {e})")
 

@@ -2,14 +2,14 @@
 
 ### The memory layer for AI agents
 
-![Version](https://img.shields.io/badge/version-v2.6.11-blue)
+![Version](https://img.shields.io/badge/version-v2.6.12-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![Tests](https://img.shields.io/badge/tests-1899%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-FSL--1.1--MIT-lightgrey)
 
 > *μνήμη (mnḗmē, memory) + στρῶμα (strôma, layer) — the substrate everything rests on.*
 
-> **v2.6.11 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.6.12 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 > **NEW:** Gateway Provider Dispatch — OpenAI-compatible non-streaming Chat Completions with memory injection, observation, admission control and response normalization. See [GATEWAY_PROVIDER.md](./docs/GATEWAY_PROVIDER.md).
 
 ---
@@ -165,7 +165,7 @@ This is not a database with TTL. This is how human memory works.
 
 ## Status
 
-**Current:** v2.6.11 | 2026-12-26
+**Current:** v2.6.12 | 2026-12-26
 
 | Component | Status |
 |---|---|
@@ -195,9 +195,9 @@ This is not a database with TTL. This is how human memory works.
 
 ## Installation
 
-**Requires Python 3.12+**
+**Requires Python 3.12, 3.13 or 3.14** (Intel Macs: 3.12 or 3.13)
 
-> **v2.6.11 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.6.12 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 
 ---
 
@@ -221,7 +221,7 @@ sudo apt update && sudo apt install -y pipx python3-gi gir1.2-appindicator3-0.1
 pipx ensurepath
 
 # Install Mnemostroma with ALL features (tray, sse, watch)
-pipx install "git+https://github.com/GG-QandV/mnemostroma.git[all]"
+pipx install "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git"
 
 # Setup environment (models, certs)
 mnemostroma setup
@@ -234,8 +234,10 @@ mnemostroma setup
 **macOS:**
 
 ```bash
-pip install "git+https://github.com/GG-QandV/mnemostroma.git[all]"
-mnemostroma setup
+python3 -m venv ~/.mnemostroma/venv
+~/.mnemostroma/venv/bin/pip install "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git"
+~/.mnemostroma/venv/bin/mnemostroma setup
+~/.mnemostroma/venv/bin/mnemostroma service install   # autostart at login
 ```
 
 **Windows — installation:**
@@ -252,10 +254,10 @@ mnemostroma setup
 
 *(right-click → "Save link as" → Desktop or the Downloads folder)*
 
-**Step 2.** Double-click `install-windows.bat`.
+**Step 2.** Right-click `install-windows.bat` → **Run as administrator**.
 
 A black window will appear — that is normal. The installer will automatically:
-- check for and install Python if needed
+- check for Python 3.12–3.14 and install it if needed
 - download Mnemostroma (~300 MB of AI models)
 - set up autostart at Windows sign-in
 
@@ -286,10 +288,9 @@ Double-click — it removes the autostart tasks, PATH entry and venv. Memory dat
 
 ```powershell
 py -3.12 -m venv "$env:USERPROFILE\.mnemostroma\venv"
-& "$env:USERPROFILE\.mnemostroma\venv\Scripts\pip" install "git+https://github.com/GG-QandV/mnemostroma.git[all]"
-mnemostroma setup
-mnemostroma service install
-mnemostroma on
+& "$env:USERPROFILE\.mnemostroma\venv\Scripts\pip" install "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git"
+& "$env:USERPROFILE\.mnemostroma\venv\Scripts\mnemostroma" setup
+& "$env:USERPROFILE\.mnemostroma\venv\Scripts\mnemostroma" service install   # as Administrator
 ```
 
 </details>
@@ -576,21 +577,19 @@ mnemo-restart        # Full stack restart
 
 #### macOS (launchd)
 
-Installs the main daemon as a `LaunchAgent`.
-
-- `com.mnemostroma.daemon.plist` — Background daemon process
+Installs three LaunchAgents: `com.mnemostroma.daemon`, `com.mnemostroma.proxy`, `com.mnemostroma.watchdog`.
 
 **Quick Commands (macOS):**
 
 ```bash
-launchctl start com.mnemostroma.daemon
-launchctl stop com.mnemostroma.daemon
+mnemostroma on
+mnemostroma off
 tail -f ~/.mnemostroma/daemon.log
 ```
 
 #### Windows (Task Scheduler)
 
-Registers three persistent tasks in Windows Task Scheduler (Daemon, Proxy, Watchdog). No administrator rights required.
+Registers three persistent tasks in Windows Task Scheduler (Daemon, Proxy, Watchdog). Registering them needs administrator rights.
 
 ```powershell
 Invoke-WebRequest -Uri "https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/scripts/install-windows.ps1" -OutFile "$env:TEMP\mnemo-install.ps1"
@@ -663,8 +662,7 @@ mnemostroma service install --component tunnel
 | OS | Backend |
 |---|---|
 | Linux | systemd user unit `mnemostroma-tunnel.service` |
-| macOS | launchd LaunchAgent `com.mnemostroma.tunnel.plist` |
-| Windows | Task Scheduler `MnemostromaTunnel` |
+| macOS, Windows | not available yet: run `mnemostroma tunnel start` after login |
 
 ### Tunnel CLI reference
 
@@ -937,7 +935,7 @@ Cloud Sync, Subconscious Layer (personalized models), Shared Experience, and Tea
 ---
 
 *Mnemostroma — the memory layer for AI agents*
-*offline · ~100MB working / 1050MB peak · ~20ms · 3214 tests · v2.6.11*
+*offline · ~100MB working / 1050MB peak · ~20ms · 3254 tests · v2.6.12*
 
 # [mnemostroma-protocol]
 

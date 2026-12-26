@@ -1,49 +1,37 @@
 # Mnemostroma Daemon Installation — macOS (launchd)
 
-Self-hosted launchd LaunchAgent for Mnemostroma daemon.
-
-## Files
-
-- **com.mnemostroma.daemon.plist** — LaunchAgent configuration
-- **install.sh** — Setup script (installs and starts the agent)
+LaunchAgents for the Mnemostroma daemon, proxy and watchdog.
 
 ## Installation
+
+Python 3.12, 3.13 or 3.14 is required (on Intel Macs 3.12 or 3.13).
 
 ```bash
 bash scripts/macos/install.sh
 ```
 
 This will:
-1. Detect your Python venv at `~/.mnemostroma/venv/bin/python3`
-2. Copy the plist file to `~/Library/LaunchAgents/`
-3. Load the agent with `launchctl`
-4. Start the daemon
+1. Create `~/.mnemostroma/venv` and install Mnemostroma
+2. Run `mnemostroma setup` (config, models, certificates)
+3. Run `mnemostroma service install`: write `com.mnemostroma.{daemon,proxy,watchdog}.plist` to `~/Library/LaunchAgents/` and start them
+
+With Mnemostroma already installed, `mnemostroma service install` is enough.
 
 ## Management
 
 ```bash
-# Start
-launchctl start com.mnemostroma.daemon
-
-# Stop
-launchctl stop com.mnemostroma.daemon
-
-# Unload (disable on login)
-launchctl unload ~/Library/LaunchAgents/com.mnemostroma.daemon.plist
-
-# Reload (after edits to plist)
-launchctl unload ~/Library/LaunchAgents/com.mnemostroma.daemon.plist
-launchctl load ~/Library/LaunchAgents/com.mnemostroma.daemon.plist
+~/.mnemostroma/venv/bin/mnemostroma on
+~/.mnemostroma/venv/bin/mnemostroma off
+~/.mnemostroma/venv/bin/mnemostroma status
 
 # Logs
 tail -f ~/.mnemostroma/daemon.log
-tail -f ~/.mnemostroma/daemon.err
 ```
+
+Remove the autostart: `mnemostroma off`, then delete `~/Library/LaunchAgents/com.mnemostroma.*.plist`.
 
 ## Details
 
-- User-level agent (runs as current user)
+- User-level agents, started at login
+- Restarted after a crash, not after a clean stop
 - Socket location: `~/.mnemostroma/daemon.sock`
-- Logs: separate files (daemon.log and daemon.err)
-- KeepAlive: true (restarts if terminated)
-- RunAtLoad: true (auto-starts on login)

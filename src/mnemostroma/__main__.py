@@ -11,6 +11,11 @@ _HELP_FLAGS = ("-h", "--help", "help")
 
 
 def main():
+    if sys.platform == "win32":
+        # Redirected output uses the ANSI code page, which has no "✓": print() would raise.
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None and hasattr(stream, "reconfigure"):
+                stream.reconfigure(errors="replace")
     # The parser is built with add_help=False and owns no options, so argparse
     # would reject `-h`/`--help` as unrecognised and exit 2. Treat them as the
     # help command instead — it is the first thing a new user types.

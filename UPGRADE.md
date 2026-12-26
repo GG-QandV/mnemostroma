@@ -1,8 +1,17 @@
-## Upgrading to v2.6.11 (Current)
+## Upgrading to v2.6.12 (Current)
 
 ### What changed for you
 
-New in v2.6.11:
+New in v2.6.12:
+
+- **Search by meaning works again in installations made since 15 December 2026.** Updating replaces the
+  incompatible `tokenizers` 1.0. Notes saved meanwhile need one more command after the update, with the
+  daemon stopped: `~/.mnemostroma/venv/bin/python3 -m mnemostroma.tools.reembed`.
+- **Python 3.12, 3.13 or 3.14 is required.** 3.15 is not supported yet.
+- **macOS and Windows: `mnemostroma service install` registers the autostart** of the daemon, the proxy
+  and the watchdog. On Windows run it as Administrator.
+
+If you come from v2.6.10 or earlier, also:
 
 - **Every web chat has its own address** and signs in with OAuth: copy it from the tray or from the
   output of `mnemostroma tunnel start`. An old Claude connector with `/sse` keeps working;
@@ -31,8 +40,8 @@ Back up first, then update the package and the service files:
 ```bash
 mnemostroma tunnel stop
 mnemostroma off
-cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.11
-~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.11"
+cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.12
+~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.12"
 mnemostroma service install     # keeps a .bak of unit files that differ
 mnemostroma on
 mnemostroma status

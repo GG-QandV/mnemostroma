@@ -19,7 +19,7 @@ from mnemostroma.integration.mcp_oauth_adapter import (
     WatcherConfig,
     PollingBackend,
 )
-from mnemostroma.integration.common import safe_ipc_call, _unix_socket_available
+from mnemostroma.integration.common import safe_ipc_call
 
 
 def test_build_cmd_args_windows_spaces(monkeypatch):
@@ -85,7 +85,7 @@ def test_inotify_fallback_on_windows(monkeypatch):
 async def test_ipc_fallback_to_tcp_on_old_windows(monkeypatch):
     """Fix W-07: safe_ipc_call falls back to TCP connection when unix socket / pipe is unavailable."""
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr("mnemostroma.integration.common._unix_socket_available", lambda: False)
+    monkeypatch.setattr("mnemostroma.integration.common.open_channel", AsyncMock(side_effect=FileNotFoundError))
     
     mock_open_conn = AsyncMock()
     mock_reader = AsyncMock()

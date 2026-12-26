@@ -16,9 +16,9 @@ fi
 
 # 1. Verify Python 3.12+
 PYTHON_BIN=""
-for candidate in python3.12 python3.13 python3 python; do
+for candidate in python3.12 python3.13 python3.14 python3 python; do
     if command -v "$candidate" &>/dev/null; then
-        ver=$("$candidate" -c "import sys; print(sys.version_info >= (3,12))" 2>/dev/null || echo False)
+        ver=$("$candidate" -c "import sys; print((3,12) <= sys.version_info < (3,15))" 2>/dev/null || echo False)
         if [ "$ver" = "True" ]; then
             PYTHON_BIN="$candidate"
             break
@@ -27,7 +27,7 @@ for candidate in python3.12 python3.13 python3 python; do
 done
 
 if [ -z "$PYTHON_BIN" ]; then
-    echo "❌ Python 3.12+ required."
+    echo "❌ Python 3.12, 3.13 or 3.14 required."
     exit 1
 fi
 
@@ -65,12 +65,13 @@ if ! command -v "$VENV_DIR/bin/mnemostroma" &>/dev/null; then
     exit 1
 fi
 
-# 2.5 Download models (Phase 5: || {} guard — failure is a warning, not fatal)
-echo "Downloading models..."
-"$VENV_DIR/bin/mnemostroma" install-models || {
-    echo "⚠ Model download failed or already up to date."
-    echo "  Run manually after install: mnemostroma install-models"
+# 2.5 Config, models and certificates: without them the daemon does not start
+"$VENV_DIR/bin/mnemostroma" setup || {
+    echo "❌ Setup failed. Check output above, then run: $VENV_DIR/bin/mnemostroma setup"
+    exit 1
 }
+# Setup starts the daemon by hand; from here on systemd runs it.
+"$VENV_DIR/bin/mnemostroma" off
 
 # 3. Clean Zombies
 echo "Ensuring clean state..."
@@ -84,6 +85,10 @@ fi
 "$VENV_DIR/bin/mnemostroma" service install || {
     echo "❌ Service install failed. Check output above."
     echo "   Run manually: mnemostroma service install"
+    exit 1
+}
+"$VENV_DIR/bin/mnemostroma" on || {
+    echo "❌ The daemon did not start. See: journalctl --user -u mnemostroma-daemon -n 30"
     exit 1
 }
 

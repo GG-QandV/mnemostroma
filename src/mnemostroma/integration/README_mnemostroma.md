@@ -21,7 +21,7 @@
 pip install "git+https://github.com/GG-QandV/mnemostroma.git"
 
 # With SSE adapter + passthrough proxy (captures Claude Code sessions)
-pip install "git+https://github.com/GG-QandV/mnemostroma.git[sse]"
+pip install "mnemostroma[sse] @ git+https://github.com/GG-QandV/mnemostroma.git"
 ```
 
 ### First-time setup

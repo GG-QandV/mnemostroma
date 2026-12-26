@@ -21,11 +21,12 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from mnemostroma.ipc_channel import MAX_LINE, open_channel
+
 logger = logging.getLogger("mnemostroma.integration.common")
 
 _MNEMO_DIR: Path = Path.home() / ".mnemostroma"
 _SOCKET_PATH: Path = _MNEMO_DIR / "daemon.sock"
-_PIPE_NAME: str = r"\\.\pipe\mnemostroma"
 
 # Tokens paths
 TOKEN_PATH: Path = _MNEMO_DIR / "sse_token"
@@ -222,31 +223,6 @@ def _next_id() -> int:
 
 _IPC_TCP_PORT: int = 8761  # same as ipc_server.TCP_PORT; 8767 is the proxy
 
-def _unix_socket_available() -> bool:
-    """AF_UNIX is available starting from Windows 10 Build 17063."""
-    if sys.platform != "win32":
-        return True
-    try:
-        import socket
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.close()
-        return True
-    except (AttributeError, OSError):
-        return False
-
-if sys.platform == "win32":
-    async def _open_pipe() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-        """Open Windows Named Pipe connection using Proactor loop."""
-        loop = asyncio.get_running_loop()
-        reader = asyncio.StreamReader(limit=1024 * 1024 * 16)
-        protocol = asyncio.StreamReaderProtocol(reader)
-        transport, _ = await loop.create_pipe_connection(
-            lambda: protocol,
-            _PIPE_NAME,
-        )
-        writer = asyncio.StreamWriter(transport, protocol, reader, loop)
-        return reader, writer
-
 class IPCToolError(RuntimeError):
     """An error reply from the daemon; `code` is set for caller mistakes."""
 
@@ -302,39 +278,15 @@ async def safe_ipc_call(tool: str, args: dict[str, Any], timeout: float = 5.0) -
     
     Returns Any to accommodate diverse dynamic JSON return types.
     """
-    reader = None
-    writer = None
-    use_tcp = sys.platform == "win32" and not _unix_socket_available()
-
-    if use_tcp:
+    if sys.platform != "win32" and not _SOCKET_PATH.exists():
+        raise ConnectionError("Mnemostroma daemon not running.")
+    try:
+        reader, writer = await open_channel(_SOCKET_PATH)
+    except OSError as channel_err:
         try:
-            reader, writer = await asyncio.open_connection("127.0.0.1", _IPC_TCP_PORT, limit=1024 * 1024 * 16)
-        except OSError as e:
-            raise ConnectionError(
-                f"Mnemostroma daemon not running (TCP fallback failed): {e}\n"
-                "Start with: mnemostroma start"
-            ) from e
-    elif sys.platform == "win32":
-        try:
-            reader, writer = await _open_pipe()
-        except OSError as pipe_err:
-            try:
-                reader, writer = await asyncio.open_connection("127.0.0.1", _IPC_TCP_PORT, limit=1024 * 1024 * 16)
-            except OSError:
-                raise ConnectionError(
-                    f"Mnemostroma daemon not running (pipe and TCP failed): {pipe_err}\n"
-                    "Start with: mnemostroma start"
-                ) from pipe_err
-    else:
-        if not _SOCKET_PATH.exists():
-            raise ConnectionError("Mnemostroma daemon not running.")
-        try:
-            reader, writer = await asyncio.open_unix_connection(str(_SOCKET_PATH), limit=1024 * 1024 * 16)
-        except OSError as sock_err:
-            try:
-                reader, writer = await asyncio.open_connection("127.0.0.1", _IPC_TCP_PORT, limit=1024 * 1024 * 16)
-            except OSError:
-                raise ConnectionError(f"Mnemostroma daemon not running: {sock_err}") from sock_err
+            reader, writer = await asyncio.open_connection("127.0.0.1", _IPC_TCP_PORT, limit=MAX_LINE)
+        except OSError:
+            raise ConnectionError(f"Mnemostroma daemon not running: {channel_err}") from channel_err
 
     try:
         msg_id: int = _next_id()

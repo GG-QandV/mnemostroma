@@ -16,7 +16,9 @@ from pathlib import Path
 
 import psutil
 
+from mnemostroma import autostart
 from mnemostroma.core.instance_lock import InstanceLock
+from mnemostroma.core.lifecycle import stop_file
 from mnemostroma.tools.extension_copy import refresh_extension_copy
 from mnemostroma.core.proc_match import is_daemon_cmdline, iter_daemon_processes, runs_module, uses_our_home
 
@@ -26,8 +28,14 @@ _MNEMO_DIR = Path.home() / ".mnemostroma"
 _PID_FILE  = _MNEMO_DIR / "daemon.pid"
 _READY_FILE = _MNEMO_DIR / "daemon.ready"
 _DAEMON_LOCK = InstanceLock(_MNEMO_DIR / "daemon.lock")
+_SETTLE_SEC = 60  # how long `on` waits for a daemon that is loading or stopping
 _STOP_GRACE_SEC = 30  # a big text in the embedder can delay a clean stop by about 15 s
 _CONFIG_PATH = _MNEMO_DIR / "config.json"
+# A background process must outlive the console that started it.
+_DETACHED: dict[str, typing.Any] = (
+    {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+    if sys.platform == "win32" else {"start_new_session": True}
+)
 _LOCAL_BIN_DIR = Path.home() / ".local" / "bin"
 
 _EXT_SRC_DIST = Path(__file__).parent.parent / "extension" / "dist"
@@ -163,7 +171,7 @@ def _is_active_socket(pid: int) -> bool:
         for conn in psutil.net_connections(kind="unix"):
             if conn.pid == pid and conn.laddr == sock_path:
                 return True
-    except (OSError, psutil.Error) as e:
+    except (OSError, ValueError, psutil.Error) as e:  # ValueError: no Unix sockets on Windows
         logger.warning("failed to check socket ownership for pid %s: %s", pid, e)
     return False
 
@@ -177,8 +185,20 @@ def _find_mnemo_processes(pattern: str = "mnemostroma") -> list[psutil.Process]:
     """
     return [p for p in iter_daemon_processes() if uses_our_home(p)]
 
+def _ask_to_stop(procs: list[psutil.Process], grace: float) -> list[psutil.Process]:
+    """Ask by file and wait. Returns the processes that are still running."""
+    for proc in procs:
+        stop_file(proc.pid).touch()
+    try:
+        return psutil.wait_procs(procs, timeout=grace)[1]
+    finally:
+        for proc in procs:  # a later process with the same pid must not find it
+            stop_file(proc.pid).unlink(missing_ok=True)
+
 def _stop_processes(procs: list[psutil.Process], grace: float = _STOP_GRACE_SEC) -> list[psutil.Process]:
     """SIGTERM, wait, SIGKILL for what is left. Returns the processes that had to be killed."""
+    if sys.platform == "win32":
+        procs = _ask_to_stop(procs, grace)  # terminate() would drop the daemon's queue
     for proc in procs:
         try:
             proc.terminate()
@@ -581,7 +601,7 @@ def _cmd_setup() -> None:
     try:
         subprocess.Popen(
             [sys.executable, "-m", "mnemostroma", "tray"],
-            start_new_session=True,
+            **_DETACHED,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -735,6 +755,31 @@ def _start_units(units: list[str]) -> None:
     print("    Check: journalctl --user -u mnemostroma-daemon -n 30")
     sys.exit(1)
 
+def _stays(pid: int) -> bool:
+    """False if the running daemon ends: it was stopping. A loading one is waited for."""
+    deadline = _time.monotonic() + _SETTLE_SEC
+    while not _READY_FILE.exists() and _time.monotonic() < deadline:
+        if not _is_our_daemon(pid):
+            return False
+        _time.sleep(0.3)
+    return True
+
+def _start_autostart() -> None:
+    """Start the launchd agents or the scheduled tasks and wait until the daemon is ready."""
+    _READY_FILE.unlink(missing_ok=True)
+    started = autostart.start()
+    deadline = _time.time() + 60
+    while _time.time() < deadline:
+        if _READY_FILE.exists():
+            print(f"  ⚡ Daemon ready   PID {_read_pid()}")
+            if not started:
+                print("  ⚠ Not every service started: proxy or watchdog is missing.")
+            return
+        _time.sleep(0.3)
+    print("  ✗ Daemon did not start")
+    print(f"    Check: {_MNEMO_DIR / 'daemon.log'}")
+    sys.exit(1)
+
 def _cmd_on() -> None:
     import subprocess
 
@@ -757,7 +802,7 @@ def _cmd_on() -> None:
     
     if master_running:
         pid = _read_pid()
-        if pid:
+        if pid and _stays(pid):
             uptime = _get_uptime(pid)
             print(f"Mnemostroma already running (PID {pid}, uptime {uptime}). Use 'mnemostroma off' to stop.")
             return
@@ -765,6 +810,9 @@ def _cmd_on() -> None:
     # A daemon started past systemd would run without its proxy, tray and watchdog.
     if units := _systemd_units():
         _start_units(units)
+        return
+    if autostart.installed():
+        _start_autostart()
         return
 
     # Stale guard: удалить ready-файл от предыдущего запуска
@@ -775,7 +823,7 @@ def _cmd_on() -> None:
     with open(log_path, "w") as log_f:
         proc = subprocess.Popen(
             [sys.executable, "-m", "mnemostroma", "run"],
-            start_new_session=True, stdin=subprocess.DEVNULL, stdout=log_f, stderr=log_f, cwd=str(_MNEMO_DIR),
+            **_DETACHED, stdin=subprocess.DEVNULL, stdout=log_f, stderr=log_f, cwd=str(_MNEMO_DIR),
         )
 
     print(_BANNER)
@@ -806,7 +854,14 @@ def _cmd_off() -> None:
         result = _systemctl("stop", *reversed(units))
         if result.returncode != 0:
             print(f"systemctl stop failed: {result.stderr.strip()}")
+    services = autostart.installed()
+    if services and not autostart.stop_helpers():
+        print("  ⚠ The watchdog or the proxy did not stop.")
+    if services and sys.platform == "darwin" and not autostart.stop_daemon():
+        print("  ⚠ launchd did not stop the daemon.")
     if pid is None:
+        if services:
+            autostart.stop_daemon()  # it may be waiting for its next restart
         print("Daemon not running")
         return
     print(f"Stopping daemon (PID {pid})...", end=" ", flush=True)
@@ -816,6 +871,8 @@ def _cmd_off() -> None:
             stuck = _stop_processes([psutil.Process(pid)])
     except psutil.NoSuchProcess:
         pass  # it has just exited
+    if services:
+        autostart.stop_daemon()
     _remove_pid_safe(pid)
     _READY_FILE.unlink(missing_ok=True)
     print(f"killed (no exit within {_STOP_GRACE_SEC}s of SIGTERM)" if stuck else "stopped")
@@ -1178,19 +1235,13 @@ def _cmd_service(component: str | None = None) -> None:
     elif component:
         print(f"  Installing only '{component}' is supported on Linux only.")
         ok = False
-    elif os_name == "Darwin":
-        print("  macOS: use 'bash scripts/macos/install.sh' for launchd setup.")
-    elif os_name == "Windows":
-        script_dir = Path(__file__).parent.parent.parent.parent / "scripts"
-        ps_script = script_dir / "windows" / "install-daemon.ps1"
-        if not ps_script.exists():
-            print(f"  Error: {ps_script} not found.")
-            ok = False
-        else:
-            ok = subprocess.run(
-                ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(ps_script)],
-                check=False
-            ).returncode == 0
+    elif os_name in ("Darwin", "Windows"):
+        # A daemon started by hand would keep the service's daemon from starting.
+        _cmd_off()
+        ok = autostart.install()
+        _cmd_on()
+        if ok:
+            print("  ✓ Services start at login. Stop: mnemostroma off")
     else:
         print(f"  Unsupported OS: {os_name}")
         ok = False
@@ -1342,7 +1393,7 @@ def _cmd_tunnel(args: list) -> None:
                     cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    start_new_session=True
+                    **_DETACHED,
                 )
                 for _ in range(20):
                     if url_file.exists() or child.poll() is not None:

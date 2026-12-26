@@ -193,7 +193,7 @@ async def test_mcp_ipc_call_close_failure_logged_and_stdout_clean(monkeypatch, c
     writer.drain = AsyncMock()
     writer.close = Mock()
     writer.wait_closed = AsyncMock(side_effect=OSError("closed"))
-    monkeypatch.setattr(mcp_stdio_adapter, "_open_connection", AsyncMock(return_value=(reader, writer)))
+    monkeypatch.setattr(mcp_stdio_adapter, "open_channel", AsyncMock(return_value=(reader, writer)))
     with caplog.at_level(logging.WARNING, logger="mnemostroma.mcp_adapter"):
         result = await mcp_stdio_adapter._ipc_call("tool", {})
     assert result == 7

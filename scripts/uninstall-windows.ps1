@@ -15,6 +15,7 @@ param (
 )
 
 $ErrorActionPreference = "SilentlyContinue"
+$failed = $false
 
 # -- Enforce Administrator privileges for SCM service deletion ----------------
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -44,14 +45,11 @@ Write-Host ""
 $manifest   = $null
 $tasks      = @("Mnemostroma Daemon", "Mnemostroma Proxy", "Mnemostroma Watchdog")
 $scriptsDir = "$mnemoDir\venv\Scripts"
-$pathAdded  = $true
 
 if (Test-Path $manifestPath) {
     try {
         $manifest   = Get-Content $manifestPath -Raw | ConvertFrom-Json
-        $tasks      = $manifest.tasks
         $scriptsDir = $manifest.scripts_dir
-        $pathAdded  = $manifest.path_added
         Write-Host "  OK Found install manifest"
         Write-Host "     Installed : $($manifest.install_date)"
         Write-Host "     Version   : $($manifest.version)"
@@ -69,6 +67,12 @@ Write-Host ""
 # -- STEP 1: Stop and remove SCM Service and Task Scheduler tasks ------------
 
 Write-Host "[1/4] Removing autostart service and tasks..."
+
+# The daemon saves its queue on "off"; ending its task would kill it.
+$venvDir = "$mnemoDir\venv"
+if (Test-Path "$venvDir\Scripts\mnemostroma.exe") {
+    & "$venvDir\Scripts\mnemostroma.exe" off
+}
 
 # Stop and delete SCM service
 $svc = Get-Service -Name "mnemostroma-service" -ErrorAction SilentlyContinue
@@ -119,14 +123,15 @@ if (Test-Path $programDataDir) {
 Write-Host ""
 Write-Host "[2/4] Removing from user PATH..."
 
-if ($pathAdded) {
+# Not from the manifest: a repeated installation finds the entry and records that it added nothing.
+if ("$([System.Environment]::GetEnvironmentVariable("PATH", "User"))" -like "*$scriptsDir*") {
     $currentPath = [System.Environment]::GetEnvironmentVariable("PATH", "User")
     if ($currentPath -eq $null) { $currentPath = "" }
     $newPath = ($currentPath -split ";" | Where-Object { $_ -ne $scriptsDir }) -join ";"
     [System.Environment]::SetEnvironmentVariable("PATH", $newPath, "User")
     Write-Host "  OK Removed from PATH: $scriptsDir"
 } else {
-    Write-Host "  OK PATH was not modified by installer -- skipping"
+    Write-Host "  OK Not in PATH"
 }
 
 
@@ -135,14 +140,19 @@ if ($pathAdded) {
 Write-Host ""
 Write-Host "[3/4] Removing virtual environment..."
 
-$venvDir = "$mnemoDir\venv"
 if (Test-Path $venvDir) {
-    try {
-        Remove-Item $venvDir -Recurse -Force
-        Write-Host "  OK Removed: $venvDir"
-    } catch {
-        Write-Host "  ERROR Could not remove venv: $_"
+    # The tray and MCP adapters keep files of the venv open.
+    Get-CimInstance Win32_Process |
+        Where-Object { $_.CommandLine -and $_.CommandLine.Contains("$venvDir\") -and $_.ProcessId -ne $PID } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    Start-Sleep -Seconds 1
+    Remove-Item $venvDir -Recurse -Force
+    if (Test-Path $venvDir) {
+        $failed = $true
+        Write-Host "  ERROR Could not remove venv: a program still uses it."
         Write-Host "        Remove manually: rmdir /s /q `"$venvDir`""
+    } else {
+        Write-Host "  OK Removed: $venvDir"
     }
 } else {
     Write-Host "  OK Venv not found -- already removed"
@@ -187,9 +197,15 @@ if ($answer -eq "y" -or $answer -eq "Y") {
 
 Write-Host ""
 Write-Host "==================================================================="
-Write-Host "  Mnemostroma has been uninstalled."
+if ($failed) {
+    Write-Host "  Mnemostroma was NOT fully removed. See the error above."
+} else {
+    Write-Host "  Mnemostroma has been uninstalled."
+}
 Write-Host "==================================================================="
 Write-Host ""
 Write-Host "  To reinstall:"
 Write-Host "    https://github.com/GG-QandV/mnemostroma#windows"
 Write-Host ""
+
+if ($failed) { exit 1 }

@@ -1,3 +1,21 @@
+## 2.6.12 — 2026-12-26
+
+Installation works again: on every system with fresh libraries, and on Windows and macOS with autostart.
+
+### Fixed
+- A new installation got `tokenizers` 1.0 and search by meaning failed. The version is limited to below 1.
+- Python 3.15, for which `onnxruntime` has no packages, is refused with a clear message. The installers look for 3.12, 3.13 or 3.14.
+- The `pip` and `pipx` commands in the README did not work.
+- macOS: the daemon did not start at login. `mnemostroma service install` now installs the LaunchAgents.
+- Windows: the daemon could not open its named pipe, the watchdog and the proxy did not start, scheduled tasks were refused.
+- Windows: `mnemostroma off` lets the daemon save its queue. Before, it was killed at once.
+- Windows and macOS: `mnemostroma off` also stops the watchdog, which would start the daemon again.
+- Windows: the installer no longer says "Done" after a failure.
+- Linux: `install-daemon.sh` runs the setup and starts the daemon. Before, a new installation had no `config.json` and the daemon did not start.
+- Windows: the uninstaller lets the daemon save its queue, closes the tray and reports when files stay.
+- Intel Macs: libraries that still have packages for them are chosen.
+- `mnemostroma on` waits for a daemon that is still stopping and starts a new one. Before, it said "already running" and nothing ran a second later.
+
 ## 2.6.11 — 2026-12-26
 
 Web chats connect to the memory again, through Serveo as well, and the browser extension reads the

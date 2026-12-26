@@ -1,9 +1,9 @@
 [project]
 name = "mnemostroma"
-version = "2.6.11"
+version = "2.6.12"
 description = "Autonomous memory layer for AI agents — offline, RAM-first, no cloud"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.15"  # onnxruntime has no wheels for 3.15 yet
 license = { text = "FSL-1.1-MIT" }
 authors = [
     { name = "GG-QandV" }
@@ -20,6 +20,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows :: Windows 10",
@@ -29,7 +30,7 @@ classifiers = [
 ]
 dependencies = [
     "onnxruntime>=1.17",
-    "tokenizers>=0.15",
+    "tokenizers>=0.15,<1",
     "numpy>=1.24",
     "lz4>=4.0",
     "aiosqlite>=0.19",
@@ -53,7 +54,8 @@ sse = [
     "starlette>=0.36",
     "uvicorn>=0.27",
     "httpx>=0.27",
-    "cryptography>=42.0",
+    "cryptography>=42.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "cryptography>=42.0,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",  # the last with Intel Mac wheels
 ]
 tunnel = [
     "mnemostroma[sse]",
@@ -67,7 +69,8 @@ all = [
     "starlette>=0.36",
     "uvicorn>=0.27",
     "httpx>=0.27",
-    "cryptography>=42.0",
+    "cryptography>=42.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "cryptography>=42.0,<49; sys_platform == 'darwin' and platform_machine == 'x86_64'",  # the last with Intel Mac wheels
     "PyQt6>=6.0",
     "pillow>=10.0",
 ]
@@ -129,4 +132,4 @@ forbidden_modules = [
 ]
 
 [tool.mnemostroma]
-previous_version = "2.6.11"
+previous_version = "2.6.12"

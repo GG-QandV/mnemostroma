@@ -13,7 +13,6 @@ fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$(dirname "$SCRIPT_DIR")")"
-AGENT_DIR="${HOME}/Library/LaunchAgents"
 
 VENV_DIR="${HOME}/.mnemostroma/venv"
 VENV_BIN="${VENV_DIR}/bin"
@@ -23,9 +22,21 @@ echo "Installing Mnemostroma on macOS..."
 # 1. Setup VENV and Install
 if [ ! -f "${VENV_BIN}/python3" ]; then
     echo "  Creating virtual environment..."
-    PYTHON_CMD="python3"
-    if ! command -v $PYTHON_CMD &>/dev/null; then PYTHON_CMD="python"; fi
-    $PYTHON_CMD -m venv "${VENV_DIR}"
+    PYTHON_CMD=""
+    # onnxruntime: no packages for 3.15, and none for 3.14 on Intel Macs
+    LIMIT=15
+    if [ "$(uname -m)" = "x86_64" ]; then LIMIT=14; fi
+    for candidate in python3.13 python3.12 python3.14 python3; do
+        if "$candidate" -c 'import sys; sys.exit(not (3, 12) <= sys.version_info < (3, int(sys.argv[1])))' "$LIMIT" 2>/dev/null; then
+            PYTHON_CMD="$candidate"
+            break
+        fi
+    done
+    if [ -z "$PYTHON_CMD" ]; then
+        echo "ERROR: Python 3.12 or 3.13 is required (3.14 only on Apple Silicon): brew install python@3.13" >&2
+        exit 1
+    fi
+    "$PYTHON_CMD" -m venv "${VENV_DIR}"
 fi
 
 if [ "$INSTALL_MODE" == "local" ]; then
@@ -36,45 +47,15 @@ else
     "${VENV_BIN}/pip" install --quiet --upgrade "mnemostroma[all] @ git+https://github.com/GG-QandV/mnemostroma.git"
 fi
 
-# 2. Download Models
-echo "  Downloading models..."
-"${VENV_BIN}/mnemostroma" download-models
+# 2. Config, models and certificates
+"${VENV_BIN}/mnemostroma" setup
 
-# 3. Create LaunchAgents directory
-mkdir -p "${AGENT_DIR}"
-
-# 4. Copy and patch plists
-SERVICES=("daemon" "proxy" "watchdog")
-for svc in "${SERVICES[@]}"; do
-    PLIST_SRC="${SCRIPT_DIR}/com.mnemostroma.${svc}.plist"
-    PLIST_DEST="${AGENT_DIR}/com.mnemostroma.${svc}.plist"
-    
-    if [ -f "$PLIST_SRC" ]; then
-        sed \
-            -e "s|%VENV_BIN%|${VENV_BIN}|g" \
-            -e "s|%HOME%|${HOME}|g" \
-            "${PLIST_SRC}" \
-            > "${PLIST_DEST}"
-        echo "  ✓ Installed: ${PLIST_DEST}"
-    fi
-done
-
-# 5. Load agents (using modern bootstrap)
-USER_UID=$(id -u)
-for svc in "${SERVICES[@]}"; do
-    PLIST_DEST="${AGENT_DIR}/com.mnemostroma.${svc}.plist"
-    if [ -f "$PLIST_DEST" ]; then
-        # Unload if exists
-        launchctl bootout "gui/${USER_UID}" "${PLIST_DEST}" 2>/dev/null || true
-        # Load
-        launchctl bootstrap "gui/${USER_UID}" "${PLIST_DEST}"
-        echo "  ✓ Service com.mnemostroma.${svc} loaded"
-    fi
-done
+# 3. Autostart at login: daemon, proxy, watchdog
+"${VENV_BIN}/mnemostroma" service install
 
 echo ""
 echo "Management:"
-echo "  Start/Stop (e.g. daemon): launchctl start com.mnemostroma.daemon"
+echo "  ${VENV_BIN}/mnemostroma on | off | status"
 echo ""
 echo "Logs:"
 echo "  tail -f ~/.mnemostroma/daemon.log"

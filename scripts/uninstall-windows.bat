@@ -41,6 +41,14 @@ if %ERRORLEVEL% NEQ 0 (
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%TEMP%\mnemo-uninstall.ps1" %PURGE_ARG%
 
+if %ERRORLEVEL% NEQ 0 (
+    echo.
+    echo  NOT FULLY REMOVED. See the error above.
+    echo.
+    pause
+    exit /b 1
+)
+
 echo.
 echo  ==========================================
 echo  Done. You can close this window.

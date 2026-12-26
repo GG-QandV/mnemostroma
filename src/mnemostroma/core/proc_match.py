@@ -25,6 +25,7 @@ whole class instead of one call site.
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import psutil
@@ -72,7 +73,8 @@ def uses_our_home(proc: psutil.Process) -> bool:
         env = proc.environ()
     except (psutil.AccessDenied, psutil.NoSuchProcess):
         return False
-    home = env.get("HOME") or env.get("USERPROFILE")
+    # The same variable Path.home() reads; Git Bash sets HOME on Windows in its own notation.
+    home = env.get("USERPROFILE") if sys.platform == "win32" else env.get("HOME") or env.get("USERPROFILE")
     if not home:
         return True  # Path.home() then falls back to the user's own home
     return Path(home).resolve() == Path.home().resolve()
@@ -167,4 +169,13 @@ def iter_daemon_processes(skip_pids: set[int] | None = None) -> list[psutil.Proc
                 found.append(proc)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-    return found
+    # A Windows venv python.exe is a launcher with the same argv as the daemon it runs.
+    launchers = {ppid for proc in found if (ppid := _parent(proc)) is not None}
+    return [proc for proc in found if proc.pid not in launchers]
+
+
+def _parent(proc: psutil.Process) -> int | None:
+    try:
+        return proc.ppid() if sys.platform == "win32" else None
+    except psutil.Error:
+        return None

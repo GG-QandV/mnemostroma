@@ -332,6 +332,7 @@ def test_cleanup_keeps_lock_holder_kills_duplicate(ctx, monkeypatch):
 
 
 def test_on_keeps_lock_holder_without_socket(ctx, monkeypatch, capsys):
+    monkeypatch.setattr(commands, "_SETTLE_SEC", 0.5)  # this fake never becomes ready
     holder = ctx.spawn_fake(FAKE_LOCK="1")
     (ctx.mnemo / "daemon.pid").write_text(str(holder.pid))
     assert not (ctx.mnemo / "daemon.sock").exists()

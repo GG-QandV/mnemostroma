@@ -34,6 +34,7 @@ from starlette.routing import Route
 from mnemostroma.circuit_breaker import CircuitBreaker
 from mnemostroma.core.tasks import spawn
 from mnemostroma.integration.body_limit import MIB, BodyLimitMiddleware
+from mnemostroma.ipc_channel import channel_exists
 from mnemostroma.ipc_pool import IPCPool
 
 logger     = logging.getLogger("mnemostroma.http_proxy")
@@ -62,7 +63,7 @@ async def lifespan(app):
 
     # Wait for socket up to 30s — daemon might start slightly later
     for attempt in range(15):
-        if _SOCKET.exists():
+        if channel_exists(_SOCKET):
             break
         logger.info(f"Waiting for daemon socket... ({attempt + 1}/15)")
         await asyncio.sleep(2)
@@ -434,7 +435,8 @@ app.add_middleware(BodyLimitMiddleware, max_bytes=32 * MIB)
 def _make_socket(port: int) -> socket.socket:
     """SO_REUSEPORT — fast restart without "Address already in use"."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if sys.platform != "win32":  # on Windows the option would allow stealing the port
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     if hasattr(socket, "SO_REUSEPORT"):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
     sock.bind(("127.0.0.1", port))
@@ -451,7 +453,6 @@ async def run(port: int = 8767) -> None:
 
     cfg = uvicorn.Config(
         app,
-        fd            = sock.fileno(),
         log_level     = "warning",
         access_log    = False,
         **({"ssl_certfile": str(_cert), "ssl_keyfile": str(_key)} if _tls else {}),
@@ -461,7 +462,7 @@ async def run(port: int = 8767) -> None:
     logger.info(f"Proxy → {proto}://127.0.0.1:{port}  (TLS={'yes' if _tls else 'no'})")
     logger.info(f"Agent env: ANTHROPIC_BASE_URL={proto}://127.0.0.1:{port}")
     try:
-        await srv.serve()
+        await srv.serve(sockets=[sock])
     finally:
         sock.close()
 

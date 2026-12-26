@@ -11,6 +11,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from mnemostroma.ipc_channel import open_channel
+
 logger = logging.getLogger("mnemostroma.ipc_pool")
 
 _msg_id: int = 0
@@ -32,7 +34,7 @@ class _IPCConn:
         self._lock   = asyncio.Lock()
 
     async def connect(self) -> None:
-        self._reader, self._writer = await asyncio.open_unix_connection(self._path, limit=1024 * 1024 * 16)
+        self._reader, self._writer = await open_channel(self._path)
         logger.debug(f"IPC connected: {self._path}")
 
     @property

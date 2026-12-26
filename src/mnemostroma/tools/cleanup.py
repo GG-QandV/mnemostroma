@@ -48,11 +48,17 @@ def restart_daemon_services() -> bool:
             return False
         return res.returncode == 0
     # Non-systemd fallback
-    from mnemostroma.cli.commands import _cmd_off, _cmd_on
+    if not _cli("_cmd_off"):
+        return False
+    time.sleep(1)
+    return _cli("_cmd_on")
+
+
+def _cli(command: str) -> bool:
+    """Run ``mnemostroma on`` or ``off`` in this process. False if it failed."""
+    from mnemostroma.cli import commands
     try:
-        _cmd_off()
-        time.sleep(1)
-        _cmd_on()
+        getattr(commands, command)()
     except SystemExit as e:  # the CLI reports a failed start this way
         return not e.code
     return True
@@ -127,20 +133,9 @@ def stop_services(skip: tuple[str, ...] = ()) -> bool:
         except Exception as e:
             print(f"Failed to stop Windows Service: {e}")
 
-        try:
-            # End scheduled tasks
-            subprocess.run(
-                ["schtasks", "/End", "/TN", "Mnemostroma Daemon Watchdog"],
-                capture_output=True,
-                timeout=5
-            )
-            subprocess.run(
-                ["schtasks", "/End", "/TN", "Mnemostroma Proxy Server"],
-                capture_output=True,
-                timeout=5
-            )
-        except Exception as e:
-            print(f"Failed to end Windows scheduled tasks: {e}")
+        ok = _cli("_cmd_off")
+    elif sys.platform == "darwin":
+        ok = _cli("_cmd_off")
     else:
         # Linux: Stop systemd user units
         print("Stopping systemd user services...")
@@ -159,7 +154,7 @@ def stop_services(skip: tuple[str, ...] = ()) -> bool:
 def start_services(units: list[str] | None = None) -> bool:
     """Start services again. False if any of them failed to start.
 
-    ``units`` limits the systemd units to start (ignored on Windows).
+    ``units`` limits the systemd units to start (ignored on Windows and macOS).
     """
     if sys.platform == "win32":
         print("Starting Windows services...")
@@ -176,21 +171,9 @@ def start_services(units: list[str] | None = None) -> bool:
         except Exception as e:
             print(f"Failed to start Windows Service: {e}")
 
-        try:
-            # Fallback to scheduled tasks
-            res = subprocess.run(
-                ["schtasks", "/Run", "/TN", "Mnemostroma Daemon Watchdog"],
-                capture_output=True,
-                timeout=5
-            )
-            if res.returncode != 0:
-                print(f"Failed to run Windows scheduled tasks (exit {res.returncode}).")
-                return False
-            print("Scheduled tasks started.")
-            return True
-        except Exception as e:
-            print(f"Failed to run Windows scheduled tasks: {e}")
-            return False
+        return _cli("_cmd_on")
+    if sys.platform == "darwin":
+        return _cli("_cmd_on")
 
     ok = True
     print("Starting systemd user services...")
@@ -225,9 +208,9 @@ def emergency_cleanup(restart_services: bool = True) -> bool:
         print("Error: 'psutil' is required for cleanup logic.")
         return False
 
-    windows = sys.platform == "win32"
+    no_systemd = sys.platform in ("win32", "darwin")
     # Must be read before anything is stopped.
-    running, states_known = ([], True) if windows or not restart_services else active_units()
+    running, states_known = ([], True) if no_systemd or not restart_services else active_units()
 
     # 1. Stop existing services. The tray unit stays: this code may be running inside it.
     ok = stop_services(skip=(_UI_UNIT,))
@@ -272,9 +255,9 @@ def emergency_cleanup(restart_services: bool = True) -> bool:
     # 3. Restart services if requested
     if restart_services:
         time.sleep(1.0)
-        if not windows and not running:
+        if not no_systemd and not running:
             print("No running Mnemostroma units were found before cleanup; nothing restarted.")
-        elif not start_services(None if windows else running):
+        elif not start_services(None if no_systemd else running):
             print("Service restart FAILED - see the messages above.")
             ok = False
         elif states_known:

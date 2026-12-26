@@ -43,7 +43,7 @@ def test_adapter_health(module, app, monkeypatch, caplog):
     client = TestClient(app(), base_url=LOCAL)
     monkeypatch.setattr(module, "safe_ipc_call", AsyncMock(return_value={}))
     up = client.get("/health").json()
-    assert set(up) <= {"status", "daemon", "mcpConfirmed"} and up["status"] == "ok"
+    assert set(up) <= {"status", "daemon", "mcpConfirmed", "extension_version"} and up["status"] == "ok"
 
     monkeypatch.setattr(module, "safe_ipc_call", AsyncMock(side_effect=ConnectionError(SECRET)))
     down = client.get("/health")
