@@ -111,6 +111,7 @@ class DummyQtWidgets:
     QApplication = DummyQApplication
     QSystemTrayIcon = DummyQSystemTrayIcon
     QMenu = DummyQMenu
+    QMessageBox = MagicMock()
 
 class DummyQtGui:
     QIcon = DummyQIcon
@@ -121,6 +122,7 @@ class DummyQtGui:
 class DummyQtCore:
     QTimer = DummyQTimer
     QSize = DummyQSize
+    pyqtSignal = staticmethod(lambda *a: MagicMock())
 
 sys.modules["PyQt6"] = MagicMock()
 sys.modules["PyQt6.QtWidgets"] = DummyQtWidgets

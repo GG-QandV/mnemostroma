@@ -7,7 +7,6 @@ export const SELECTORS_REMOTE_URL = 'https://raw.githubusercontent.com/GG-QandV/
 
 // Тайминги (мс)
 export const SELECTORS_CACHE_TTL_MS  = 86_400_000; // 24 часа
-export const STREAM_END_SETTLE_MS    = 150;
 export const TRANSPORT_TIMEOUT_MS    = 5_000;
 export const SESSION_IDLE_TIMEOUT_MS = 1_800_000;   // 30 минут
 

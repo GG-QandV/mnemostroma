@@ -42,6 +42,7 @@ async def observer_pipeline(
     intent_vector: np.ndarray | None = None,
     role: str | None = None,
     project_id: str | None = None,
+    observed_at: float | None = None,
 ) -> SessionBrief | None:
     """Process agent output through the modular StepChain.
 
@@ -56,7 +57,8 @@ async def observer_pipeline(
     text = mask_secrets(text)
     event = IOEvent(
         text=text, session_id=session_id,
-        intent_vector=intent_vector, role=role, project_id=project_id
+        intent_vector=intent_vector, role=role, project_id=project_id,
+        observed_at=observed_at,
     )
     pctx = PipelineContext(event=event, ctx=ctx)
     

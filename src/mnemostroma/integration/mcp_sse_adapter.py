@@ -47,13 +47,13 @@ from .common import (
     request_has_token,
     token_matches,
     safe_ipc_call,
-    observe_fields,
     tool_failure,
     tool_result_text,
 )
 from .body_limit import MIB, BodyLimitMiddleware
 
 # ── Tool list (keep in sync with mcp_stdio_adapter.py) ──────────────
+from .observe_intake import ObserveIntake, extension_version
 from .mcp_stdio_adapter import _TOOLS  # Reuse tools definition from stdio adapter
 
 # ── MCP Server factory ────────────────────────────────────────────────
@@ -157,6 +157,14 @@ def make_mcp_app(conductor=None):
     )
 
 def make_observe_app(conductor=None):
+    intake = ObserveIntake()
+
+    async def _observe(args):
+        if conductor is not None:
+            await conductor.dispatch("observe", args)
+        else:
+            await safe_ipc_call("observe", args)
+
     async def handle_mcp_config(request):
         from mnemostroma.integration.tunnel.state import get_tunnel_url
         tunnel_url = get_tunnel_url()
@@ -170,14 +178,9 @@ def make_observe_app(conductor=None):
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         try:
             data = await request.json()
-            session_id, text = observe_fields(data)
-            if not session_id or not text:
+            if not await intake.receive(data, _observe):
                 logger.warning("Observe 400: missing session_id or text")
                 return JSONResponse({"error": "missing session_id or text"}, status_code=400)
-            if conductor is not None:
-                await conductor.dispatch("observe", {"session_id": session_id, "text": text})
-            else:
-                await safe_ipc_call("observe", {"session_id": session_id, "text": text})
             return JSONResponse({"ok": True})
         except ValueError:
             return JSONResponse({"error": "invalid JSON"}, status_code=400)
@@ -197,7 +200,8 @@ def make_observe_app(conductor=None):
                 await conductor.dispatch("ctx_active", {})
             else:
                 await safe_ipc_call("ctx_active", {})
-            return JSONResponse({"status": "ok", "daemon": "connected", "mcpConfirmed": True})
+            return JSONResponse({"status": "ok", "daemon": "connected", "mcpConfirmed": True,
+                                 "extension_version": extension_version()})
         except Exception as e:
             logger.warning("health: daemon unreachable: %s", e)
             return JSONResponse({"status": "error", "daemon": "disconnected"}, status_code=503)

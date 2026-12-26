@@ -10,6 +10,9 @@
 | Streamable HTTP | 8768 | `/mcp` | Основной, embedded в daemon |
 | SSE | 8765 | `/sse` | Embedded в daemon |
 
+Это локальные клиенты. Веб-чаты подключаются иначе, через туннель и OAuth:
+[TRAY_PROVIDER_CONNECT_GUIDE.md](../integration/connectors/TRAY_PROVIDER_CONNECT_GUIDE.md).
+
 ---
 
 ## Antigravity (основной профиль)
@@ -95,6 +98,7 @@
 
 **Конфиги:** `~/.opencode/opencode.json` и `~/.config/opencode/opencode.json`
 **Транспорт:** Streamable HTTP (`type: "remote"`)
+**MITM observer:** `mnemo-opencode` — wrapper с `HTTPS_PROXY=http://127.0.0.1:8764` (генерация: `mnemostroma setup`)
 
 ```json
 "mnemostroma": {
@@ -105,6 +109,7 @@
 ```
 
 > Примечание: OpenCode использует `type: "remote"` = Streamable HTTP. Порт 8765/SSE вызывает ошибку аутентификации.
+> MITM proxy (порт 8764) записывает user запросы в `raw_observations` (без пайплайна), ответы LLM — в основной observer pipeline. Детали: `docs/mcp/opencode_mitm_observer.md`
 
 ---
 

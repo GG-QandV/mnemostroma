@@ -737,11 +737,10 @@ class TestHealthExtended:
         assert isinstance(data["routes"]["paths"], list)
 
     def test_health_routes_count_matches_default(self, client):
-        from mnemostroma.integration.mcp_oauth_adapter import DEFAULT_ROUTES
+        from mnemostroma.integration.mcp_oauth_adapter import _SERVICE_ENTRIES, DEFAULT_ROUTES
         r = client.get("/health")
         data = r.json()
-        svc_count = 13
-        assert data["routes"]["active_count"] == len(DEFAULT_ROUTES) + svc_count
+        assert data["routes"]["active_count"] == len(DEFAULT_ROUTES) + len(_SERVICE_ENTRIES)
 
     def test_health_has_reload(self, client):
         r = client.get("/health")

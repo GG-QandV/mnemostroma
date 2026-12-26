@@ -1,203 +1,62 @@
-# Mnemostroma + claude.ai — Setup Guide
+# Mnemostroma + claude.ai: Setup Guide
 
-Connects Mnemostroma to claude.ai in two ways:
+Two independent parts. Use either one or both:
 
-- **Tools**: Claude in claude.ai can call all 12 Mnemostroma MCP tools (ctx_semantic, ctx_search, etc.)
-- **Context capture**: Mnemostroma observes the chat in real time — conversations are stored in memory automatically
+- **Memory tools:** Claude in claude.ai calls the Mnemostroma MCP tools through a tunnel.
+- **Chat capture:** the browser extension saves your conversations. It needs no tunnel.
 
-Both require the daemon to be running. The connection module is independent — if it stops, the daemon continues.
-
----
-
-## Prerequisites
-
-- Mnemostroma daemon running: `mnemostroma on`
-- Python environment with Mnemostroma installed
-- [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) installed and authenticated
-- A domain managed in Cloudflare (for the public SSE endpoint)
-- Chrome or Edge browser
+Both need the daemon: `mnemostroma on`. The MCP servers start with it, there is nothing else to run.
 
 ---
 
-## Step 1 — Install SSE dependencies
+## 1. Memory tools
 
-```bash
-pip install mnemostroma[sse]
-```
+1. Start the tunnel:
 
-Installs `starlette` and `uvicorn`. The core daemon has no dependency on these.
-
----
-
-## Step 2 — Start the SSE adapter
-
-```bash
-mnemostroma sse
-```
-
-Starts local servers:
-
-| Port | Binding | Purpose |
-|------|---------|---------|
-| 8765 | 0.0.0.0 | MCP SSE endpoint for claude.ai (requires auth) |
-| 8766 | 127.0.0.1 | Browser extension observe receiver (no auth) |
-| 8767 | 127.0.0.1 | HTTPS passthrough proxy for Claude Code (requires `mnemostroma setup` for TLS cert) |
-
-> Port 8767 is only started if TLS cert files exist (`~/.mnemostroma/certs/passthrough-*.pem`). See [README passthrough proxy section](../README.md#claude-code--passthrough-proxy-observer-for-cli-sessions).
-
-On first run, a token is generated:
-
-```
-~/.mnemostroma/sse_token
-```
-
-Print the token:
-
-```bash
-cat ~/.mnemostroma/sse_token
-```
-
-Keep this value — you will need it in Steps 4 and 5.
-
----
-
-## Step 3 — Set up Cloudflare Tunnel
-
-The SSE endpoint must be publicly reachable so claude.ai can connect to it.
-
-### Create the tunnel (once)
-
-```bash
-cloudflared tunnel create mnemostroma
-```
-
-### Configure `~/.cloudflared/config.yml`
-
-```yaml
-tunnel: <tunnel-id>
-credentials-file: /home/<user>/.cloudflared/<tunnel-id>.json
-
-ingress:
-  - hostname: mnemo.yourdomain.com
-    service: http://localhost:8765
-  - service: http_status:404
-```
-
-Replace `<tunnel-id>` with the ID printed by `cloudflared tunnel create`.  
-Replace `mnemo.yourdomain.com` with your chosen subdomain.
-
-### Add DNS record
-
-```bash
-cloudflared tunnel route dns mnemostroma mnemo.yourdomain.com
-```
-
-### Run the tunnel
-
-```bash
-cloudflared tunnel run mnemostroma
-```
-
-To run as a persistent service (recommended):
-
-```bash
-sudo cloudflared service install
-```
-
-### Verify
-
-```bash
-curl https://mnemo.yourdomain.com/health
-# → {"status": "ok", "daemon": "connected"}
-```
-
----
-
-## Step 4 — Configure claude.ai MCP
-
-In claude.ai, open **Settings → Integrations → Add MCP Server** and enter:
-
-| Field | Value |
-|-------|-------|
-| Type | SSE |
-| URL | `https://mnemo.yourdomain.com/sse` |
-| Authorization header | `Bearer <your-token>` |
-
-Claude will now have access to all Mnemostroma tools in every conversation.
-
----
-
-## Step 5 — Install the browser extension (context capture)
-
-The extension watches the claude.ai DOM and forwards messages to the local observe receiver.
-
-### Load the extension
-
-1. Open `chrome://extensions`
-2. Enable **Developer mode** (top right)
-3. Click **Load unpacked**
-4. Select the directory:
-   ```
-   /path/to/mnemostroma/src/extension/
+   ```bash
+   mnemostroma tunnel start
    ```
 
-### Verify
+   It prints a URL for every chat. The Claude one ends with `/mcp/claude`. You can also copy it from
+   the tray: **Tunnel → Claude.ai → Copy URL**.
+2. In claude.ai open **Customize → Connectors → Add → Custom → Web**.
+3. Name: `Mnemostroma Memory`. URL: the one from step 1. Leave the OAuth client ID and secret empty.
+4. Start the sign-in. On the Mnemostroma page press **Approve on this computer**, then **Allow**.
+   On another device enter the secret from `~/.mnemostroma/oauth_consent_secret`.
+5. Enable the connector in a chat: **+ → Connectors**.
 
-The extension icon appears in the toolbar. Click it — popup shows:
+Without OAuth: add the request header `Authorization: Bearer <token>`; the token is shown by
+`mnemostroma tunnel status`.
 
-```
-Daemon  ● up
-Queue   0
-```
+A connector added earlier with `…/sse` still works, but Claude is phasing that transport out.
+Replace its URL with `…/mcp/claude`.
 
-If the daemon is running and `mnemostroma sse` is active, status is green.
+Other chats: [connection guide](docs/integration/connectors/TRAY_PROVIDER_CONNECT_GUIDE.md).
+An address on your own domain: [permanent URL](docs/tunnel/TUNNEL_SETUP.md#permanent-url).
 
----
+## 2. Chat capture
 
-## Full startup sequence
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and choose `~/.mnemostroma/extension`
+   (Windows: `%USERPROFILE%\.mnemostroma\extension`). `mnemostroma setup` puts the files there.
+3. Reload the open claude.ai tabs. A green icon means that the daemon answers.
 
-```bash
-mnemostroma on          # 1. Start memory daemon
-mnemostroma sse         # 2. Start SSE adapter (keep running in a separate terminal)
-cloudflared tunnel run mnemostroma   # 3. Start tunnel (or use systemd service)
-```
-
-After that: open claude.ai, start a conversation. The extension captures messages → daemon stores them in memory → Claude can retrieve them via MCP tools.
-
----
+Firefox, updates and details: [extension guide](docs/TRAY_AND_EXTENSION_GUIDE.md#browser-extension).
 
 ## Troubleshooting
 
-**`/health` returns `{"daemon": "down"}`**  
-→ Daemon not running. Run `mnemostroma on`.
+| Symptom | Fix |
+|---|---|
+| Extension icon is red | The daemon is not running: `mnemostroma on` |
+| Icon is yellow with `!` | Open the popup, it names the reason |
+| Claude cannot connect | `mnemostroma tunnel status`; compare the URL in Claude with the one shown |
+| 401 | Sign in again in the connector settings |
+| 404 | The URL has no `/mcp/claude` at the end |
+| The sign-in page refuses the secret | Copy it again from `~/.mnemostroma/oauth_consent_secret` |
 
-**`/health` returns connection refused**  
-→ SSE adapter not running. Run `mnemostroma sse`.
+## Security
 
-**claude.ai shows "MCP server unavailable"**  
-→ Check tunnel is running: `curl https://mnemo.yourdomain.com/health`  
-→ Check token matches: `cat ~/.mnemostroma/sse_token`
-
-**Extension popup shows "daemon: down" but daemon is running**  
-→ SSE adapter not running on port 8765. Run `mnemostroma sse`.
-
-**Extension shows "daemon: up" but messages not appearing in memory**  
-→ Check claude.ai DOM selector still works (Anthropic may have changed markup).  
-→ Open DevTools on claude.ai → Console → look for `Mnemostroma:` log lines.
-
-**Port 8765, 8766, or 8767 already in use**  
-→ Find and stop the conflicting process:
-```bash
-lsof -i :8765
-lsof -i :8766
-lsof -i :8767
-```
-
----
-
-## Security notes
-
-- The token in `~/.mnemostroma/sse_token` is the only auth for the public SSE endpoint. Keep it secret.
-- The observe receiver (port 8766) is localhost-only and intentionally has no auth — it is not reachable through the tunnel.
-- The token file is created with `chmod 600` automatically.
-- To rotate the token: `rm ~/.mnemostroma/sse_token && mnemostroma sse` (generates a new one; update claude.ai config).
+- Every MCP address refuses a request without a sign-in or the tunnel token.
+- An approval lasts until 30 days pass without use. A new secret in `oauth_consent_secret` withdraws all
+  approvals.
+- The extension talks only to `127.0.0.1:8766`, which the tunnel does not expose.

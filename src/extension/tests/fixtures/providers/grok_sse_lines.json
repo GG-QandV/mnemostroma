@@ -1,6 +1,10 @@
 [
-  "{\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}",
-  "{\"choices\":[{\"delta\":{\"content\":\" from\"}}]}",
-  "{\"choices\":[{\"delta\":{\"content\":\" Grok\"}}]}",
-  "[DONE]"
+  "{\"result\": {\"conversation\": {\"conversationId\": \"c1\"}}}",
+  "{\"result\": {\"response\": {\"userResponse\": {\"message\": \"my question\"}}}}",
+  "{\"result\": {\"response\": {\"token\": \"let me think\", \"isThinking\": true}}}",
+  "{\"result\": {\"response\": {\"token\": \"a heading\", \"isThinking\": false, \"messageTag\": \"header\"}}}",
+  "{\"result\": {\"response\": {\"token\": \"Hello\", \"isThinking\": false, \"messageTag\": \"final\"}}}",
+  "{\"result\": {\"response\": {\"token\": \" from Grok\"}}}",
+  "{\"result\": {\"response\": {\"modelResponse\": {\"message\": \"Hello from Grok\"}}}}",
+  "{\"result\": {\"title\": {\"newTitle\": \"Greeting\"}}}"
 ]

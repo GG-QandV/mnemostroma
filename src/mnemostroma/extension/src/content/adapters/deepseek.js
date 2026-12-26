@@ -1,22 +1,9 @@
 /** @file deepseek.js — Adapter for deepseek.com */
 
-import { STREAM_END_SETTLE_MS } from '../../shared/constants.js';
-
-const STOP_SELECTORS = [
-  '.stop-button:not([disabled])',
-  '[aria-label="Stop"]',
-  '[aria-label="Stop generating"]',
-].join(', ');
-
 const REGENERATE_SELECTORS = [
   '[aria-label="Regenerate"]',
   '[aria-label="Retry"]',
 ].join(', ');
-
-function _isVisible(el) {
-  const rect = el.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
-}
 
 /**
  * Извлекает chat_id из URL.
@@ -34,20 +21,6 @@ export function extractChatId(url) {
   } catch {
     return null;
   }
-}
-
-export function initSubmitListener(cb) {
-  let settleTimer = null;
-  const observer = new MutationObserver(() => {
-    clearTimeout(settleTimer);
-    settleTimer = setTimeout(() => {
-      const all = document.querySelectorAll('.ds-markdown');
-      if (all.length > 0) {
-        cb(all[all.length - 1]);
-      }
-    }, 2500);
-  });
-  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 }
 
 /**

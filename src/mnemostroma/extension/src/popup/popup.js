@@ -29,8 +29,8 @@ const manifest = api.runtime.getManifest();
 const ver = manifest.version;
 version.textContent   = `v${ver}`;
 footerVer.textContent = ver;
-docsLink.href = 'https://github.com/mnemostroma/extension#readme';
-mcpLink.href  = 'https://github.com/mnemostroma/extension/blob/main/docs/SETUP-MCP.md';
+docsLink.href = 'https://github.com/GG-QandV/mnemostroma#readme';
+mcpLink.href  = 'https://github.com/GG-QandV/mnemostroma#readme';
 
 // ─── Hostname cache ───────────────────────────────────────────────────────────
 // Cached once — tabs.query is async and called on every render otherwise
@@ -133,14 +133,30 @@ async function render() {
 async function renderQueue() {
   const el = document.getElementById('queue-status');
   if (!el) return;
-  const { captureQueue = [], captureDropped = 0, captureRejected = 0 } =
-    await api.storage.local.get(['captureQueue', 'captureDropped', 'captureRejected']);
+  const { captureQueue = [], captureDropped = 0, captureRejected = 0, brokenSites = {}, updateVersion } =
+    await api.storage.local.get([
+      'captureQueue', 'captureDropped', 'captureRejected', 'brokenSites', 'updateVersion',
+    ]);
   const parts = [];
+  const broken = Object.keys(brokenSites);
+  if (broken.length) parts.push(`Capture found no answers on: ${broken.join(', ')}`);
   if (captureQueue.length) parts.push(`Waiting for daemon: ${captureQueue.length}`);
   if (captureDropped) parts.push(`Dropped (queue full): ${captureDropped}`);
   if (captureRejected) parts.push(`Rejected by daemon: ${captureRejected}`);
   el.textContent = parts.join(' · ');
+  document.getElementById('btn-clear-queue')?.classList.toggle('hidden', !captureQueue.length);
+  const update = document.getElementById('btn-reload-extension');
+  if (update) {
+    update.classList.toggle('hidden', !updateVersion);
+    update.textContent = `Reload to update to v${updateVersion}`;
+  }
 }
+
+document.getElementById('btn-clear-queue')?.addEventListener('click', async () => {
+  await api.runtime.sendMessage({ type: 'CLEAR_QUEUE' });
+  await renderQueue();
+});
+document.getElementById('btn-reload-extension')?.addEventListener('click', () => api.runtime.reload());
 
 // ─── Global toggle ────────────────────────────────────────────────────────────
 
@@ -168,7 +184,9 @@ api.storage.onChanged.addListener((changes) => {
       'mcpConfirmed'  in changes ||
       'globalEnabled' in changes ||
       'siteEnabled'   in changes ||
-      'captureQueue'  in changes) {
+      'captureQueue'  in changes ||
+      'brokenSites'   in changes ||
+      'updateVersion' in changes) {
     render();
   }
 });
@@ -179,12 +197,15 @@ render();
 
 // ─── Tunnel ───────────────────────────────────────────────────────────────────
 
-const OBSERVE_PORT_PRIMARY = 8769;   // OAuth adapter (новый)
-const OBSERVE_PORT_LEGACY   = 8766;  // Legacy adapter (старый)
-const OBSERVE_TIMEOUT_MS    = 1500;  // Таймаут на все запросы к Observe API
-const TUNNEL_POLL_MS        = 1500;
+// The daemon itself: it answers with the tunnel off, builds the chat addresses and
+// starts the tunnel without waiting. The tunnel's own port 8769 does none of that.
+const OBSERVE_URL             = 'http://127.0.0.1:8766';
+const OBSERVE_TIMEOUT_MS      = 1500;
+const TUNNEL_POLL_MS          = 1500;
+const TUNNEL_START_TIMEOUT_MS = 45_000;
 
-let _tunnelPolling = null;
+let _tunnelPolling   = null;
+let _tunnelStartedAt = null;
 
 function _tunnelShowState(state) {
   // state: "stopped" | "starting" | "running"
@@ -194,34 +215,21 @@ function _tunnelShowState(state) {
 }
 
 async function observeFetch(path, options = {}) {
-  let lastError = null;
-  const ports = [OBSERVE_PORT_PRIMARY, OBSERVE_PORT_LEGACY];
-  for (const port of ports) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), OBSERVE_TIMEOUT_MS);
-    try {
-      const res = await fetch(
-        `http://127.0.0.1:${port}${path}`,
-        { ...options, signal: controller.signal }
-      );
-      clearTimeout(timer);
-      if (!res.ok) {
-        lastError = new Error(`HTTP ${res.status} from port ${port}`);
-        continue;
-      }
-      return res;
-    } catch (e) {
-      clearTimeout(timer);
-      lastError = e;
-    }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), OBSERVE_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${OBSERVE_URL}${path}`, { ...options, signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res;
+  } finally {
+    clearTimeout(timer);
   }
-  throw lastError || new Error("observeFetch: all ports failed");
 }
 
 async function _fetchTunnelStatus() {
   try {
     const r = await observeFetch("/tunnel/status");
-    return r.ok ? await r.json() : null;
+    return await r.json();
   } catch {
     return null;
   }
@@ -291,80 +299,42 @@ function _stopPolling() {
   if (_tunnelPolling) { clearInterval(_tunnelPolling); _tunnelPolling = null; }
 }
 
-const CHAT_META = {
-  'perplexity': { label: 'Perplexity', icon: '🔍', hint: 'Auth: None — вставь URL как есть' },
-  'claude':     { label: 'Claude',     icon: '🤖', hint: 'Auth: OAuth или Bearer token'   },
-  'chatgpt':    { label: 'ChatGPT',    icon: '💬', hint: 'Auth: OAuth'                     },
-  'grok':       { label: 'Grok',       icon: '✴️',  hint: 'Auth: Bearer token'              },
-};
-
-function _buildChatsFromConfig(routes, tunnelToken) {
-  const chats = [];
-  const seen = new Set();
-  for (const [path, cfg] of Object.entries(routes || {})) {
-    const meta = CHAT_META[cfg.client];
-    if (!meta || seen.has(cfg.client)) continue;
-    seen.add(cfg.client);
-
-    const clientUrl = cfg.fullurl || cfg.url || '';
-    const displayUrl = clientUrl.length > 50
-      ? clientUrl.slice(0, 48) + '…'
-      : clientUrl;
-
-    chats.push({
-      label:       meta.label,
-      icon:        meta.icon,
-      hint:        meta.hint,
-      full_url:    clientUrl,
-      url:         cfg.url,
-      needs_token: cfg.needs_token === true,
-      token:       cfg.needs_token ? tunnelToken : null,
-    });
-  }
-  return chats;
-}
+let _renderedChats = null;
 
 async function _refreshTunnel() {
   const data = await _fetchTunnelStatus();
   const tunnelRing = document.getElementById('tunnel-ring');
 
-  if (!data) {
-    if (tunnelRing) tunnelRing.className = 'tunnel-ring';
-    _tunnelShowState("stopped");
-    return;
-  }
-
-  // :8769 reports "active", :8766 reports "running" and lists the chats itself
-  if ((data.active || data.running) && data.url) {
+  if (data?.running && data.url) {
+    _tunnelStartedAt = null;
     if (tunnelRing) tunnelRing.className = 'tunnel-ring active';
     const display = document.getElementById("tunnel-url-display");
     if (display) {
-      const url   = data.url || "";
-      const short = url.replace("https://", "").slice(0, 38);
-      display.textContent = short + (url.length > 42 ? "…" : "");
-      display.title = url;
+      const short = data.url.replace("https://", "");
+      display.textContent = short.length > 38 ? `${short.slice(0, 38)}…` : short;
+      display.title = data.url;
     }
-
-    if (data.chats?.length) {
-      _renderTunnelChats(data.chats);
-    } else {
-      try {
-        const cfgRes = await observeFetch('/mcp-config');
-        if (cfgRes && cfgRes.ok) {
-          const cfg = await cfgRes.json();
-          const chats = _buildChatsFromConfig(cfg.routes, cfg.tunnel_token);
-          _renderTunnelChats(chats);
-        }
-      } catch (_) {}
+    // Rebuilt only when changed: a rebuild every poll would swallow a click in progress
+    const chats = JSON.stringify(data.chats ?? []);
+    if (chats !== _renderedChats) {
+      _renderedChats = chats;
+      _renderTunnelChats(data.chats ?? []);
     }
-
     _tunnelShowState("running");
-  } else {
-    if (tunnelRing) {
-      tunnelRing.className = data.pid ? 'tunnel-ring stale' : 'tunnel-ring';
-    }
-    _tunnelShowState("stopped");
+    return;
   }
+
+  if (tunnelRing) tunnelRing.className = 'tunnel-ring';
+  if (_tunnelStartedAt !== null) {
+    if (Date.now() - _tunnelStartedAt < TUNNEL_START_TIMEOUT_MS) {
+      if (tunnelRing) tunnelRing.className = 'tunnel-ring stale';
+      _tunnelShowState("starting");
+      return;
+    }
+    _tunnelStartedAt = null;
+    _showTunnelError("The tunnel did not start. Run 'mnemostroma tunnel status' for details.");
+  }
+  _tunnelShowState("stopped");
 }
 
 // ─── Tunnel error UI (Fix E) ────────────────────────────────────────────────
@@ -387,14 +357,10 @@ async function _tunnelAction(action) {
   try {
     await observeFetch(`/tunnel/${action}`, { method: "POST" });
     if (action === "start") {
+      _tunnelStartedAt = Date.now();
       _tunnelShowState("starting");
-      if (!_tunnelPolling) _tunnelPolling = setInterval(_refreshTunnel, TUNNEL_POLL_MS);
-    } else {
-      const tunnelRing = document.getElementById("tunnel-ring");
-      if (tunnelRing) tunnelRing.className = "tunnel-ring";
-      _stopPolling();
-      _tunnelShowState("stopped");
     }
+    // After "stop" the next poll shows what really happened
   } catch (e) {
     _showTunnelError(
       action === "start" ? `Tunnel start failed: ${e.message}` : `Tunnel stop failed: ${e.message}`

@@ -1,7 +1,7 @@
 [Unit]
 Description=Mnemostroma Tray Icon (UI)
-After=mnemostroma-daemon.service
-BindsTo=mnemostroma-daemon.service
+# Not BindsTo: the tray must outlive the daemon to show that it is down
+After=mnemostroma-daemon.service graphical-session.target
 
 [Service]
 Type=simple
@@ -10,12 +10,9 @@ ExecStart=%VENV_BIN%/python3 -m mnemostroma.tools.tray_pyqt
 Restart=on-failure
 RestartSec=5
 
-Environment="DISPLAY=:0"
-Environment="XAUTHORITY=%h/.Xauthority"
-
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=mnemostroma-ui
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target default.target

@@ -37,6 +37,7 @@ from ..state import (
 logger = logging.getLogger("mnemostroma.tunnel.providers.serveo")
 
 SERVEO_HOST = "serveo.net"
+SERVEO_KEY = "id_serveo"  # in ~/.ssh; keeps the user's main keys away from Serveo
 SERVEO_PORT_22 = 22
 SERVEO_PORT_443 = 443
 DEFAULT_MCP_PORT = 8769
@@ -76,6 +77,8 @@ def _ssh_opts(ssh_port: int = SERVEO_PORT_22) -> str:
         f"-o StrictHostKeyChecking=accept-new "
         f"-o ConnectTimeout={_CONNECT_TIMEOUT} "
     )
+    if (Path.home() / ".ssh" / SERVEO_KEY).exists():
+        opts += f"-o IdentitiesOnly=yes -o IdentityFile=~/.ssh/{SERVEO_KEY} "
     if ssh_port != SERVEO_PORT_22:
         opts += f"-p {ssh_port} "
     return opts
@@ -123,6 +126,16 @@ def parse_serveo_url(line: str) -> str | None:
         line,
     )
     return m.group(0) if m else None
+
+
+def is_expired(line: str) -> bool:
+    """An anonymous tunnel lasts 10 minutes: "Port forwarding for <host> expired: ..."."""
+    return re.search(r"^Port forwarding for \S+ expired", line) is not None
+
+
+def is_refused(line: str) -> bool:
+    """The name is in use (perhaps by our own lost connection) or a limit is reached."""
+    return line.startswith("Warning: remote port forwarding failed")
 
 
 class ServeoModeResolver:
@@ -310,6 +323,12 @@ class ServeoTunnelManager:
                     self._last_output.append(stripped)
                     if len(self._last_output) > 20:
                         self._last_output.pop(0)
+                    if is_expired(line) or is_refused(line):
+                        # ssh stays connected in both cases, only without an address
+                        logger.warning("Serveo gives no address, connecting again: %s", stripped)
+                        with contextlib.suppress(OSError):
+                            p.terminate()
+                        continue
                     url = parse_serveo_url(line)
                     if url:
                         self._url = url
@@ -350,6 +369,13 @@ class ServeoTunnelManager:
             self._last_output.clear()
             attempt += 1
             self._stop_event.wait(timeout=delay)
+
+    def reconnect(self) -> None:
+        """Drop the connection; the loop makes the next one under the same name."""
+        proc = self._proc
+        if proc and proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.terminate()
 
     def stop(self) -> None:
         self._stop_event.set()

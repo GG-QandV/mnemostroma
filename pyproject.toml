@@ -1,6 +1,6 @@
 [project]
 name = "mnemostroma"
-version = "2.6.10"
+version = "2.6.11"
 description = "Autonomous memory layer for AI agents — offline, RAM-first, no cloud"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -129,4 +129,4 @@ forbidden_modules = [
 ]
 
 [tool.mnemostroma]
-previous_version = "2.6.10"
+previous_version = "2.6.11"

@@ -1,9 +1,22 @@
-## Upgrading to v2.6.10 (Current)
+## Upgrading to v2.6.11 (Current)
 
 ### What changed for you
 
-- **OAuth clients (Claude.ai, ChatGPT, Perplexity) must be approved once.** The page that opens
-  asks for the secret from `~/.mnemostroma/oauth_consent_secret`.
+New in v2.6.11:
+
+- **Every web chat has its own address** and signs in with OAuth: copy it from the tray or from the
+  output of `mnemostroma tunnel start`. An old Claude connector with `/sse` keeps working;
+  `/mcp/claude` replaces it.
+- **A sign-in is approved with one button** on the computer where Mnemostroma runs. The secret from
+  `~/.mnemostroma/oauth_consent_secret` is needed only on another device.
+- **Serveo needs a free account for a permanent address.** Without it a tunnel lasts 10 minutes.
+  Steps: `docs/tunnel/TUNNEL_SETUP.md`.
+- **The tray no longer stops with the daemon.** `mnemostroma service install` installs the new unit.
+- **The extension is 1.4.0.** The daemon updates its files; reload it in the browser.
+
+If you come from v2.6.6 or earlier, also:
+
+- **OAuth clients (Claude.ai, ChatGPT, Perplexity) must be approved once.**
 - **Links with a token in the URL stop working through the tunnel.** Copy a new link from the tray,
   the extension or `/mcp-config`. Local clients (`127.0.0.1`) keep working.
 - **A custom domain in front of ports 8765 or 8768** must be listed in `MNEMO_ALLOWED_HOSTS`.
@@ -18,8 +31,8 @@ Back up first, then update the package and the service files:
 ```bash
 mnemostroma tunnel stop
 mnemostroma off
-cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.10
-~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.10"
+cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.11
+~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.11"
 mnemostroma service install     # keeps a .bak of unit files that differ
 mnemostroma on
 mnemostroma status
@@ -27,7 +40,7 @@ mnemostroma status
 
 Then:
 
-1. Run `mnemostroma install-extension`, reload the extension in the browser and the open chat tabs.
+1. Reload the extension on the browser's extensions page, then the open chat tabs.
 2. If you ever used the tunnel, delete `~/.mnemostroma/adapter.log` and rotate the tokens: stop
    Mnemostroma, delete `~/.mnemostroma/sse_token` and `~/.mnemostroma/tunnel_token`, start it again
    and update your clients.

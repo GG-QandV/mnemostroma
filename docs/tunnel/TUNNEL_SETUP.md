@@ -1,7 +1,7 @@
 # Mnemostroma Remote Tunnel Setup Guide
 
 This guide explains how to connect Mnemostroma to web-based AI chats
-(Claude.ai, ChatGPT, Perplexity, Grok) using a Cloudflare Tunnel.
+(Claude.ai, ChatGPT, Perplexity, Gemini, Grok) through a Serveo or Cloudflare tunnel.
 
 ---
 
@@ -17,10 +17,10 @@ This guide explains how to connect Mnemostroma to web-based AI chats
 
 **Это безопасно?**
 
-- **Полное шифрование:** Все данные между веб-чатом и вашим компьютером надежно шифруются с помощью протокола HTTPS через Cloudflare.
-- **Никаких облачных хранилищ:** Ваши разговоры никогда не сохраняются на серверах Cloudflare. Через туннель проходят только запросы к инструментам памяти (например, «какое решение мы приняли на прошлой неделе?»).
+- **Полное шифрование:** Все данные между веб-чатом и вашим компьютером надежно шифруются с помощью протокола HTTPS. Расшифровать их может только поставщик туннеля (Serveo или Cloudflare), который передаёт их вам.
+- **Только запросы к памяти:** Через туннель проходят только запросы к инструментам памяти (например, «какое решение мы приняли на прошлой неделе?»).
 - **Полный контроль:** Вы можете в любой момент мгновенно остановить туннель одной командой: `mnemostroma tunnel stop`.
-- **Изоляция доступа:** Туннель использует отдельный токен безопасности (`tunnel_token`). Если вы его удалите, никто из интернета не сможет подключиться к вашей Мнемостроме, при этом локальная работа в VS Code никак не пострадает.
+- **Изоляция доступа:** Без входа подключиться нельзя: нужен секрет из `~/.mnemostroma/oauth_consent_secret` или отдельный токен туннеля (`tunnel_token`). Смена секрета отзывает все прежние входы; локальная работа в VS Code при этом не пострадает.
 
 ---
 
@@ -28,7 +28,7 @@ This guide explains how to connect Mnemostroma to web-based AI chats
 
 - Установленная и запущенная Мнемострома версии **v2.3.0+** (`mnemostroma on`)
 - Установка выполнена с поддержкой SSE (пакет `[sse]` или `[all]`)
-- Активное подключение к интернету (для работы Cloudflare)
+- Активное подключение к интернету (для работы туннеля); для Serveo — программа `ssh`
 
 ---
 
@@ -39,80 +39,100 @@ mnemostroma on             # Запуск демона, если еще не з�
 mnemostroma tunnel start   # Запуск туннеля и OAuth-адаптера
 ```
 
-При первом запуске Мнемострома автоматически скачает официальный инструмент `cloudflared` (около 35 МБ) в папку `~/.mnemostroma/bin/`.
+По умолчанию используется Serveo. Для Cloudflare: `mnemostroma tunnel start --provider cloudflare`, при первом
+запуске скачается `cloudflared` (около 35 МБ) в `~/.mnemostroma/bin/`.
 
-Вы увидите на экране:
-
-```
-  Downloading cloudflared...          ✓
-  Starting OAuth adapter :8769...     ✓
-  Starting Cloudflare tunnel...       ✓
-
-  ┌──────────────────────────────────────────────────────────┐
-  │  Your MCP URL:  https://abc123.trycloudflare.com         │
-  │  Bearer token:  cat ~/.mnemostroma/tunnel_token          │
-  └──────────────────────────────────────────────────────────┘
-```
-
-Просто скопируйте полученный адрес **Your MCP URL** и следуйте инструкциям ниже для вашего чата.
+Команда напечатает публичный адрес туннеля и отдельный URL для каждого чата. Те же адреса есть в
+трее: **Tunnel →** чат **→ Copy URL**.
 
 ---
 
 ## Подключение чатов (Connecting each chat)
 
-### Perplexity (Самый простой вариант — без авторизации)
+Для всех чатов одинаково: у каждого **свой путь** в адресе, вход — **OAuth**, поля Client ID и
+Client Secret пустые, транспорт — **Streamable HTTP**. На открывшейся странице входа
+нажмите **Approve on this computer**, затем **Allow**; с другого устройства введите секрет из файла
+`~/.mnemostroma/oauth_consent_secret`. Подробно и с условиями по тарифам:
+[TRAY_PROVIDER_CONNECT_GUIDE.md](../integration/connectors/TRAY_PROVIDER_CONNECT_GUIDE.md).
 
-1. Откройте Perplexity → перейдите в **Settings** (Настройки) → раздел **AI Plugins** или **MCP**.
-2. Добавьте новый MCP-сервер:
-   - **URL:** вставьте вашу туннельную ссылку (например, `https://abc123.trycloudflare.com`)
-   - **Auth:** укажите `None` (Нет)
-3. Нажмите **Save** (Сохранить). Готово!
+| Чат | URL (пример) | Где добавить |
+|---|---|---|
+| **Claude.ai** | `https://abc123.trycloudflare.com/mcp/claude` | Customize → Connectors → Add → Custom → Web |
+| **ChatGPT** | `https://abc123.trycloudflare.com/mcp/chatgpt` | https://chatgpt.com/plugins → + → Add custom MCP server → Create as a plugin → установить плагин |
+| **Perplexity** | `https://abc123.trycloudflare.com/mcp` | Plugins → Add custom → Add MCP connector → Remote, затем пройти вход в карточке коннектора |
+| **Gemini** | `https://abc123.trycloudflare.com/mcp/gemini` | Connected apps → custom app (английский интерфейс, History включена) |
+| **Grok** | `https://abc123.trycloudflare.com/mcp/grok` | https://grok.com/connectors → New Connector → Custom |
 
-### Claude.ai (Автоматическая авторизация OAuth)
+Если Grok просит токен вместо входа, его покажет `mnemostroma tunnel status`.
 
-1. Откройте Claude.ai → перейдите в **Settings** (Настройки) → **Integrations** (Интеграции) → **Add Custom Connector** (или сразу откройте ссылку `https://claude.ai/customize/connectors?modal=add-custom-connector`).
-2. Заполните поля:
-   - **Transport:** выберите `Streamable HTTP`
-   - **Name:** напишите `Mnemostroma`
-   - **URL:** вставьте туннельный URL с добавлением пути `/mcp` (например, `https://abc123.trycloudflare.com/mcp`)
-3. Нажмите **Connect**. Claude.ai автоматически откроет новое окно браузера для подтверждения доступа. Нажмите **Allow Access** (Разрешить доступ).
-4. Готово! Теперь Claude.ai имеет доступ к вашей локальной памяти.
-
-### ChatGPT (Автоматическая авторизация OAuth)
-
-1. Откройте ChatGPT → перейдите в **Settings** (Настройки) → **Connectors** (Подключения) → **Add Connector** (Добавить подключение).
-2. Заполните поля:
-   - **URL:** вставьте вашу туннельную ссылку (например, `https://abc123.trycloudflare.com`)
-3. Нажмите **Connect**. Авторизация OAuth произойдет полностью автоматически в браузере.
-4. Готово!
-
-### Grok (Подключение по токену Bearer)
-
-1. Откройте Grok → перейдите в **Settings** (Настройки) → раздел **MCP**.
-2. Заполните поля:
-   - **Server URL:** вставьте вашу туннельную ссылку (например, `https://abc123.trycloudflare.com`)
-   - **Bearer token:** введите токен из файла `~/.mnemostroma/tunnel_token`. Узнать его можно командой:
-     ```bash
-     cat ~/.mnemostroma/tunnel_token
-     ```
-3. Нажмите **Save** (Сохранить). Готово!
-
-> ⚠️ **Важное примечание:** В бесплатном режиме Cloudflare адрес туннеля меняется при каждом перезапуске команды `mnemostroma tunnel start`. Если вы хотите получить постоянный адрес, ознакомьтесь с разделом [Постоянный адрес туннеля](#permanent-url).
+> ⚠️ **Важное примечание:** Бесплатный адрес Cloudflare (`trycloudflare.com`) меняется при каждом запуске туннеля. Если вы хотите получить постоянный адрес, ознакомьтесь с разделом [Постоянный адрес туннеля](#permanent-url).
 
 ---
 
+<a id="permanent-url"></a>
 ## Permanent URL (Постоянный адрес туннеля)
 
-По умолчанию при перезапуске туннеля адрес генерируется случайным образом. Чтобы получить постоянный бесплатный адрес, вам понадобится бесплатный аккаунт Cloudflare:
+**Serveo (обычный вариант, свой домен не нужен).** Без аккаунта туннель Serveo живёт 10 минут, а потом
+переподключается, иногда с другим адресом. Один раз настройте бесплатный аккаунт:
+
+1. Создайте ключ только для Serveo: `ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_serveo`. Мнемострома возьмёт его
+   сама, другие ваши ключи Serveo не увидит.
+2. Добавьте открытую часть (`~/.ssh/id_serveo.pub`) на https://console.serveo.net/ssh/keys.
+3. Остановите туннель и запустите с именем, оно сохранится:
 
 ```bash
-# Однократная настройка
-~/.mnemostroma/bin/cloudflared tunnel login
-~/.mnemostroma/bin/cloudflared tunnel create mnemostroma
-# Следуйте инструкциям на экране, чтобы привязать постоянный субдомен
+mnemostroma tunnel stop
 ```
 
-После этого вы сможете запускать туннель на своем постоянном адресе, и вам не придется перенастраивать подключения в чатах после перезагрузки.
+```bash
+mnemostroma tunnel start --subdomain my-name
+```
+
+Serveo закрывает адрес, через который долго нет запросов. Туннель сам обращается к нему раз в 25 минут и
+подключается заново, если адрес перестал отвечать.
+
+При первом открытии страницы входа браузер покажет предупреждение Serveo: нажмите кнопку продолжения, вход
+пойдёт дальше сам. Адрес временного туннеля содержит ваш IP-адрес, у туннеля с именем его там нет.
+
+**Свой домен в Cloudflare (для тех, у кого он есть).** Нужны домен в аккаунте Cloudflare и `cloudflared` как системная служба:
+
+```bash
+cloudflared tunnel login
+```
+
+```bash
+cloudflared tunnel create mnemostroma
+```
+
+```bash
+cloudflared tunnel route dns mnemostroma mnemo.example.com
+```
+
+В настройках туннеля (`config.yml`) направьте домен на адаптер, порт **8769**:
+
+```yaml
+tunnel: <tunnel-id>
+credentials-file: /home/<user>/.cloudflared/<tunnel-id>.json
+ingress:
+  - hostname: mnemo.example.com
+    service: http://localhost:8769
+  - service: http_status:404
+```
+
+```bash
+sudo cloudflared --config ~/.cloudflared/config.yml service install
+```
+
+Затем укажите адрес Мнемостроме в `~/.mnemostroma/tunnel_config.json` и запустите `mnemostroma tunnel start`:
+
+```json
+{"provider": "cloudflare", "public_url": "https://mnemo.example.com", "port": 8769}
+```
+
+Не направляйте домен на порты 8765 и 8768: там нет входа через OAuth.
+
+**Bot Fight Mode** в Cloudflare не пропускает регистрацию ChatGPT. На бесплатном тарифе исключить один путь
+нельзя, режим выключается для всего домена (Security → Settings).
 
 ---
 
@@ -124,7 +144,7 @@ mnemostroma tunnel start   # Запуск туннеля и OAuth-адаптер
 mnemostroma service install --component tunnel
 ```
 
-Служба туннеля будет запускаться в фоне вместе с основным демоном Мнемостромы.
+Туннель будет запускаться при входе в систему.
 
 ---
 
@@ -134,9 +154,11 @@ mnemostroma service install --component tunnel
 |---|---|---|
 | Ошибка `cloudflared download failed` | Нет интернета или неподдерживаемая ОС | Проверьте подключение. Установите `cloudflared` вручную (инструкция ниже). |
 | Адрес URL не появляется после запуска | `cloudflared` запускается слишком медленно | Подождите 30 секунд. Если не помогло, перезапустите туннель: `mnemostroma tunnel stop && mnemostroma tunnel start`. |
-| Claude.ai пишет "Connection failed" | Адрес туннеля изменился после перезапуска | Запустите `mnemostroma tunnel status`, скопируйте новый URL и обновите его в настройках Claude.ai. |
-| Ошибка `401 Unauthorized` в Grok | Неверный или пустой токен Bearer | Выполните команду `cat ~/.mnemostroma/tunnel_token`, скопируйте токен полностью и вставьте заново. |
-| Не открывается окно OAuth (Claude.ai) | Браузер заблокировал всплывающее окно | Откройте ссылку подтверждения вручную в браузере: `http://localhost:8769/authorize/confirm` |
+| Нет адреса, `remote port forwarding failed` | Имя Serveo занято (в том числе вторым вашим туннелем) или открыто больше трёх туннелей | Закройте лишний туннель или выберите другое имя: `mnemostroma tunnel start --subdomain other-name`. |
+| Чат не может подключиться | Адрес туннеля изменился после перезапуска | Запустите `mnemostroma tunnel status`, скопируйте новый URL и обновите его в настройках чата. |
+| Ошибка `401 Unauthorized` | Вход не завершён или устарел; в Grok — неверный токен | Пройдите вход в чате заново. Для токена: `mnemostroma tunnel status`, скопируйте полностью. |
+| Ошибка `404 Not Found` | В адресе нет пути чата | Возьмите полный URL из таблицы выше или из трея. |
+| Не открывается окно OAuth | Браузер заблокировал всплывающее окно | Разрешите всплывающие окна для сайта чата и начните вход заново. |
 
 ### Manual cloudflared install (Ручная установка cloudflared)
 
@@ -161,10 +183,10 @@ See [Developer Guide below](#developer-guide) or `src/mnemostroma/integration/tu
 ### Architecture
 
 ```
-Web Chat (Claude.ai / ChatGPT / Perplexity / Grok)
+Web Chat (Claude.ai / ChatGPT / Perplexity / Gemini / Grok)
         │ HTTPS
         ▼
-Cloudflare Tunnel  ←── cloudflared  (~/.mnemostroma/bin/cloudflared)
+Tunnel  ←── ssh (Serveo) or cloudflared
         │ HTTP localhost:8769
         ▼
 mcp_oauth_adapter.py  (Starlette, port 8769)
@@ -173,13 +195,10 @@ mcp_oauth_adapter.py  (Starlette, port 8769)
   ├── /register   DCR
   ├── /authorize  PKCE S256
   ├── /token      code → access_token
-  ├── /mcp        HTTP proxy → :8768
-  └── /sse        SSE proxy  → :8765
+  ├── /mcp, /mcp/<chat>   Streamable HTTP, served here
+  └── /sse, /messages/    SSE proxy → :8765 (old Claude connectors)
         │
-        ├── :8768  mcphttpadapter  (Streamable HTTP — ChatGPT, Claude.ai)
-        └── :8765  mcpsseadapter   (SSE — Grok, Perplexity)
-                │
-                └── Unix socket → Mnemostroma daemon
+        └── Mnemostroma daemon
 ```
 
 ### Key files
@@ -189,34 +208,37 @@ mcp_oauth_adapter.py  (Starlette, port 8769)
 | `src/mnemostroma/integration/mcp_oauth_adapter.py` | Starlette OAuth gateway, port 8769 |
 | `src/mnemostroma/integration/tunnel/manager.py` | Tunnel + adapter lifecycle |
 | `src/mnemostroma/integration/tunnel/token.py` | `tunnel_token` generation and isolation |
+| `src/mnemostroma/integration/tunnel/providers/serveo.py` | SSH tunnel through Serveo (default) |
 | `src/mnemostroma/integration/tunnel/providers/cloudflare.py` | cloudflared download + process |
 | `src/mnemostroma/service_templates/linux/mnemostroma-tunnel.service` | systemd unit |
-| `src/mnemostroma/cli/commands.py` | CLI `tunnel start/stop/status` |
+| `src/mnemostroma/cli/commands.py` | CLI `tunnel start/restart/stop/status` |
 
 ### Token isolation
 
 | Token | File | Used by | Scope |
 |---|---|---|---|
-| `ssetoken` | `~/.mnemostroma/ssetoken` | Claude Desktop, Claude Code, IDE adapters | Local only |
-| `tunnel_token` | `~/.mnemostroma/tunnel_token` | Grok Bearer, internal OAuth validation | Internet-facing |
+| `sse_token` | `~/.mnemostroma/sse_token` | Claude Desktop, Claude Code, IDE adapters | Local only |
+| `tunnel_token` | `~/.mnemostroma/tunnel_token` | Claude and Grok when they do not use OAuth | Internet-facing |
 
 Revoking `tunnel_token` (delete + restart) does not affect local connections.
 
-### OAuth flow (Claude.ai / ChatGPT)
+### OAuth flow (every chat)
 
 ```
 Chat server
+  0. POST /mcp/<chat>  → 401, WWW-Authenticate names the metadata (RFC 9728)
   1. GET /.well-known/oauth-authorization-server   → metadata (RFC 8414)
   2. POST /register                                → client_id + secret (DCR)
-  3. GET /authorize?code_challenge=<S256>          → redirect with ?code=...
-     (adapter opens browser tab for user confirmation)
-  4. POST /token  code + code_verifier             → access_token (1h TTL)
-  5. GET /sse  or  POST /mcp
-     Authorization: Bearer <access_token>          → proxy to upstream
+  3. GET /authorize?code_challenge=<S256>          → consent page; the owner's secret
+                                                     gives a redirect with ?code=...
+  4. POST /token  code + code_verifier             → access_token (30 min) + refresh_token
+                                                     (30 days from the last use)
+  5. POST /mcp/<chat>
+     Authorization: Bearer <access_token>          → tools
 ```
 
-State is in-memory only (`_clients`, `_codes`, `_tokens` dicts). Restart clears OAuth
-state — chats re-authenticate automatically on next connection.
+Approved clients and token hashes are kept in `~/.mnemostroma/oauth_state.json` and survive a
+restart. A new consent secret withdraws every approval.
 
 ### Adding a new provider
 
@@ -239,14 +261,4 @@ state — chats re-authenticate automatically on next connection.
 pytest tests/test_tunnel_token.py \
        tests/test_mcp_oauth_adapter.py \
        tests/test_tunnel_manager.py -v
-
-# Full suite with regression check
-pytest tests/ -v --tb=short
-
-# Fast mode
-pytest tests/ \
-  --ignore=tests/test_memory_layers.py \
-  --ignore=tests/test_data_contracts.py -v
 ```
-
-Expected: **609+ passed, 0 failed**.

@@ -1,8 +1,46 @@
-## Unreleased
+## 2.6.11 — 2026-12-26
+
+Web chats connect to the memory again, through Serveo as well, and the browser extension reads the
+current sites. Updating is recommended for everyone who uses the tunnel or the extension.
 
 ### Fixed
 - **fix(tools)**: `content_search` respects `top_k`; before, it always returned up to 5 results.
 - **fix(tools)**: `ctx_help` no longer advertises the `section` argument, which did nothing.
+- **fix(extension)**: answers that take longer than a minute are no longer lost by network capture,
+  and a long pause for thinking or tools no longer cuts them.
+- **fix(extension)**: Grok answers are stored with their own question, not with the previous one;
+  the same for a race on Perplexity.
+- **fix(extension)**: opening an old DeepSeek or Gemini chat no longer stores its last answer again;
+  a pause no longer stores a partial answer. Gemini chats are told apart by their address.
+- **fix(extension)**: if a site changes its layout, the extension looks for the answers itself and
+  warns in the popup when it finds none.
+- **fix(extension)**: nothing waiting in the queue is sent while capture is off; the queue can be
+  cleared in the popup. A capture refused by the daemon is shown.
+- **fix(extension)**: the popup shows correct chat addresses, starts the tunnel once and shows
+  "starting" until it is up. Works in Firefox 121 and newer.
+- **fix(extension)**: on x.com the extension runs on Grok pages only.
+- **fix(extension)**: the end of an answer is found by its text on every site, so a translated or
+  renamed button no longer matters. ChatGPT, Grok and DeepSeek are read in their current formats.
+- **feat(connectors)**: Gemini (`/mcp/gemini`); Streamable HTTP for Claude (`/mcp/claude`, the old `/sse`
+  still works); OAuth for Grok next to the token.
+- **fix(connectors)**: every address describes itself in the sign-in metadata, with a scope and the issuer
+  (RFC 9728, RFC 9207).
+- **fix(tunnel)**: the first sign-in through Serveo no longer ends with `invalid_request` after its warning
+  page; a changed address reaches the sign-in metadata; `tunnel start` tells how to get a permanent address;
+  an expired temporary tunnel or a refused name connects again instead of staying dead. A key made only for
+  Serveo (`~/.ssh/id_serveo`) is used when it exists. An idle Serveo tunnel is kept busy on every system, not
+  only by the Linux timer, and connects again when its address is dead.
+- **feat(connectors)**: a chat is approved with one button on the computer where Mnemostroma runs. The
+  consent secret is needed only on another device and for a client that is not a known chat.
+- **fix(connectors)**: a refused request names the sign-in page (`WWW-Authenticate`); the tray, the popup
+  and the terminal show the same current addresses and steps, one per chat.
+- **fix(daemon)**: the browser copy of the extension is refreshed after an upgrade; a capture keeps
+  its own time, and a repeated delivery is stored once.
+- **fix(tray)**: "Hard RAM Reset" starts the services again; before, it left memory switched off.
+- **fix(tray)**: the tray stays when the daemon stops and shows "Offline". The state comes from the
+  daemon, not from `logs.db`, which released builds do not fill.
+- **fix(tray)**: dangerous actions ask first, results are shown, only one tray runs at a time, and
+  a failed check no longer closes it. Run `mnemostroma service install` to update the unit.
 
 ## 2.6.10 — 2026-12-25
 

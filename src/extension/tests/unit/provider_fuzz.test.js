@@ -5,8 +5,9 @@ import claude from '../../src/content/providers/claude.js';
 import chatgpt from '../../src/content/providers/chatgpt.js';
 import perplexity from '../../src/content/providers/perplexity.js';
 import grok from '../../src/content/providers/grok.js';
+import deepseek from '../../src/content/providers/deepseek.js';
 
-const PARSERS = [claude, chatgpt, perplexity, grok];
+const PARSERS = [claude, chatgpt, perplexity, grok, deepseek];
 
 const FUZZ_DELTA_INPUTS = [
   '',
@@ -23,6 +24,13 @@ const FUZZ_DELTA_INPUTS = [
   '{"delta":{"text":null}}',
   'a'.repeat(100_000),
   '\x00\x01\x02',
+  '{"v":null}',
+  '{"v":[null,{"p":1}],"o":"patch","p":""}',
+  '{"v":[null,{"p":1}],"o":"BATCH","p":5}',
+  '{"v":{"response":{"fragments":null}}}',
+  '{"v":{"message":{}}}',
+  '{"result":{"response":null}}',
+  '{"result":{"modelResponse":{}}}',
   '{"type":"message_stop","delta":{"injected":"</script>"}}',
 ];
 
@@ -60,32 +68,6 @@ describe('provider fuzz — extractUserInput never throws', () => {
         expect(() => { result = parser.extractUserInput(input); }).not.toThrow();
         // Must return null or string
         expect(result === null || typeof result === 'string').toBe(true);
-      });
-    }
-  }
-});
-
-describe('provider fuzz — finalize never throws', () => {
-  const fuzzContexts = [
-    undefined,
-    null,
-    {},
-    { deltas: null },
-    { deltas: [null, undefined, 42, ''] },
-    { blocks: null },
-    { blocks: [null, { type: null }, { type: 'text', text: null }] },
-    { deltas: [], blocks: [] },
-  ];
-
-  for (const parser of PARSERS) {
-    for (const ctx of fuzzContexts) {
-      it(`${parser.name}.finalize(${JSON.stringify(ctx)?.slice(0, 40)})`, () => {
-        let result;
-        expect(() => { result = parser.finalize(ctx); }).not.toThrow();
-        expect(result).toBeDefined();
-        expect(typeof result.assistantText).toBe('string');
-        expect(typeof result.confidence).toBe('number');
-        expect(Array.isArray(result.warnings)).toBe(true);
       });
     }
   }

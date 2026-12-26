@@ -3,15 +3,15 @@ import claude from '../../src/content/providers/claude.js';
 import chatgpt from '../../src/content/providers/chatgpt.js';
 import perplexity from '../../src/content/providers/perplexity.js';
 import grok from '../../src/content/providers/grok.js';
+import deepseek from '../../src/content/providers/deepseek.js';
 
 function basicParserContract(parser) {
   expect(typeof parser.name).toBe('string');
   expect(typeof parser.version).toBe('string');
   expect(typeof parser.matchRequest).toBe('function');
   expect(typeof parser.extractUserInput).toBe('function');
-  expect(typeof parser.extractConversationId).toBe('function');
   expect(typeof parser.parseDelta).toBe('function');
-  expect(typeof parser.finalize).toBe('function');
+  expect(typeof parser.createState()).toBe('object');
 }
 
 describe('provider parser contract', () => {
@@ -19,6 +19,7 @@ describe('provider parser contract', () => {
   it('chatgpt parser contract', () => basicParserContract(chatgpt));
   it('perplexity parser contract', () => basicParserContract(perplexity));
   it('grok parser contract', () => basicParserContract(grok));
+  it('deepseek parser contract', () => basicParserContract(deepseek));
 });
 
 describe('claude parser behavior', () => {
@@ -59,13 +60,6 @@ describe('perplexity parser — 7 required cases', () => {
     expect(r.textDelta).toBe('px');
   });
 
-  // 2. non-stream path (finalize from accumulated deltas)
-  it('non-stream finalize from deltas', () => {
-    const f = perplexity.finalize({ deltas: ['a', 'b', 'c'] });
-    expect(f.assistantText).toBe('abc');
-    expect(f.confidence).toBeGreaterThan(0.5);
-    expect(f.warnings).toHaveLength(0);
-  });
 
   // 3. abort flow: [DONE] terminates
   it('abort flow — [DONE] returns done', () => {
@@ -84,19 +78,7 @@ describe('perplexity parser — 7 required cases', () => {
     expect(perplexity.parseDelta('').control?.type).toBe('MALFORMED_CHUNK');
   });
 
-  // 6. confidence threshold behavior
-  it('confidence low on empty finalize', () => {
-    const f = perplexity.finalize({ deltas: [] });
-    expect(f.confidence).toBeLessThanOrEqual(0.5);
-    expect(f.warnings).toContain('MISSING_TEXT');
-  });
 
-  // 7. multipart normalization (blocks path)
-  it('multipart blocks path in finalize', () => {
-    const f = perplexity.finalize({ blocks: [{ type: 'text', text: 'block content' }] });
-    expect(f.assistantText).toBe('block content');
-    expect(f.confidence).toBeGreaterThan(0.5);
-  });
 
   // 8. extractUserInput from query parameter (Perplexity specific)
   it('extracts user input from query parameter', () => {
@@ -130,66 +112,5 @@ describe('perplexity parser — 7 required cases', () => {
     const r = perplexity.parseDelta(ackPayload);
     expect(r.control?.type).toBe('ACK');
     expect(r.textDelta).toBeUndefined();
-  });
-});
-
-// ─── Grok — full 7-test suite ────────────────────────────────────────────────
-
-describe('grok parser — 7 required cases', () => {
-  // 1. streaming happy path
-  it('streaming happy path', () => {
-    const r = grok.parseDelta(JSON.stringify({ choices: [{ delta: { content: 'gr' } }] }));
-    expect(r.textDelta).toBe('gr');
-  });
-
-  // 2. non-stream path (finalize from accumulated deltas)
-  it('non-stream finalize from deltas', () => {
-    const f = grok.finalize({ deltas: ['a', 'b'] });
-    expect(f.assistantText).toBe('ab');
-    expect(f.confidence).toBeGreaterThanOrEqual(0.6);
-    expect(f.warnings).toHaveLength(0);
-  });
-
-  // 3. abort flow: [DONE] terminates
-  it('abort flow — [DONE] returns done', () => {
-    expect(grok.parseDelta('[DONE]').done).toBe(true);
-  });
-
-  // 4. schema drift
-  it('schema drift returns SCHEMA_DRIFT', () => {
-    const r = grok.parseDelta(JSON.stringify({ choices: [{ delta: { other: 1 } }] }));
-    expect(r.control?.type).toBe('SCHEMA_DRIFT');
-  });
-
-  // 5. malformed chunk resilience
-  it('malformed chunk returns MALFORMED_CHUNK', () => {
-    expect(grok.parseDelta('not-json').control?.type).toBe('MALFORMED_CHUNK');
-    expect(grok.parseDelta('{bad').control?.type).toBe('MALFORMED_CHUNK');
-  });
-
-  // 6. confidence threshold behavior
-  it('confidence low on empty finalize', () => {
-    const f = grok.finalize({ deltas: [] });
-    expect(f.confidence).toBeLessThanOrEqual(0.5);
-    expect(f.warnings).toContain('MISSING_TEXT');
-  });
-
-  // 7. multipart normalization (blocks path)
-  it('multipart blocks path in finalize', () => {
-    const f = grok.finalize({ blocks: [{ type: 'text', text: 'grok block' }] });
-    expect(f.assistantText).toBe('grok block');
-    expect(f.confidence).toBeGreaterThan(0.5);
-  });
-
-  // Extra: extractUserInput and classifyTurn
-  it('extracts user input from messages', () => {
-    const req = JSON.stringify({ messages: [{ role: 'user', content: 'grok q' }] });
-    expect(grok.extractUserInput(req)).toBe('grok q');
-  });
-
-  it('classifyTurn covers all variants', () => {
-    expect(grok.classifyTurn({ regenerate: true })).toBe('regenerate');
-    expect(grok.classifyTurn({ edit_resend: true })).toBe('edit_resend');
-    expect(grok.classifyTurn({})).toBe('new_turn');
   });
 });

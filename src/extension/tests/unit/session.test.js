@@ -4,7 +4,6 @@ import {
   generateSessionId,
   generateExchangeId,
   generateRegenerateId,
-  extractChatIdFromUrl,
   shortHostname,
 } from '../../src/shared/session.js';
 
@@ -81,46 +80,5 @@ describe('generateRegenerateId', () => {
     const r2 = generateRegenerateId('s', 3, 2);
     expect(r1).toBe('s-3-r1');
     expect(r2).toBe('s-3-r2');
-  });
-});
-
-describe('extractChatIdFromUrl', () => {
-  it('extracts chat_id from claude.ai', () => {
-    expect(extractChatIdFromUrl('https://claude.ai/chat/abc123def', 'claude.ai'))
-      .toBe('abc123def');
-  });
-  it('extracts chat_id from chatgpt.com', () => {
-    expect(extractChatIdFromUrl('https://chatgpt.com/c/xyz-789', 'chatgpt.com'))
-      .toBe('xyz-789');
-  });
-  it('extracts chat_id from perplexity.ai', () => {
-    expect(extractChatIdFromUrl('https://perplexity.ai/search/myquery123', 'perplexity.ai'))
-      .toBe('myquery123');
-  });
-  it('extracts chat_id from deepseek.com', () => {
-    expect(extractChatIdFromUrl('https://deepseek.com/chat/ds456', 'deepseek.com'))
-      .toBe('ds456');
-  });
-  it('returns null for gemini — no chat_id in URL', () => {
-    expect(extractChatIdFromUrl('https://gemini.google.com/app', 'gemini.google.com'))
-      .toBeNull();
-  });
-  it('returns null for unknown hostname', () => {
-    expect(extractChatIdFromUrl('https://unknown.com/chat/abc', 'unknown.com'))
-      .toBeNull();
-  });
-  it('returns null for malformed URL', () => {
-    expect(extractChatIdFromUrl('not-a-url', 'claude.ai')).toBeNull();
-  });
-  it('returns null when path matches pattern but no id segment', () => {
-    expect(extractChatIdFromUrl('https://claude.ai/chat/', 'claude.ai')).toBeNull();
-  });
-  it('ignores query params — extracts only path segment', () => {
-    const id = extractChatIdFromUrl('https://claude.ai/chat/abc123?ref=test', 'claude.ai');
-    expect(id).toBe('abc123');
-  });
-  it('handles chat_id with underscores and hyphens', () => {
-    expect(extractChatIdFromUrl('https://chatgpt.com/c/abc_def-123', 'chatgpt.com'))
-      .toBe('abc_def-123');
   });
 });

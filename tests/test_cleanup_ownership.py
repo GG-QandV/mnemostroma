@@ -196,3 +196,32 @@ def test_full_cli_cleanup_spares_adapters_of_another_home(monkeypatch):
     commands._cmd_cleanup(["--silent", "--full"])
 
     assert killed == ["ours"]
+
+
+@pytest.mark.parametrize(("code", "ok"), [(0, True), (1, False)])
+def test_tray_cleanup_runs_outside_the_tray_unit(monkeypatch, code, ok):
+    """Stopping the daemon may stop the unit of the tray, and everything inside it."""
+    calls = []
+    monkeypatch.setattr(cleanup.sys, "platform", "linux")
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cleanup, "emergency_cleanup", lambda *a: pytest.fail("ran in the tray"))
+    monkeypatch.setattr(cleanup.subprocess, "run", lambda cmd, **kw: (
+        calls.append(cmd), SimpleNamespace(returncode=code, stderr=""))[1])
+    assert cleanup.run_emergency_cleanup() is ok
+    assert calls[0][:2] == ["systemd-run", "--user"]
+    assert calls[0][-2:] == ["-m", "mnemostroma.tools.cleanup"]
+    assert not is_mnemostroma_cmdline(calls[0])  # the cleanup must not kill its own launcher
+
+
+def test_tray_cleanup_without_systemd_runs_in_place(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.setattr(cleanup, "emergency_cleanup", lambda restart: restart)
+    assert cleanup.run_emergency_cleanup() is True
+
+
+def test_failed_daemon_restart_is_reported(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(cleanup.sys, "platform", "linux")
+    for code in (0, 1):
+        monkeypatch.setattr(cleanup.subprocess, "run", lambda cmd, code=code, **kw: SimpleNamespace(returncode=code))
+        assert cleanup.restart_daemon_services() is (code == 0)

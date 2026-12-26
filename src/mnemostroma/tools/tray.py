@@ -3,12 +3,7 @@
 
 Memory layer indicator for Mnemostroma.
 
-Colour legend:
-  Blue   #4A90D9  — idle / waiting (no activity >30s)
-  Teal   #00ACC1  — connected / recent (activity 5–30s ago)
-  Green  #66BB6A  — processing (activity in last 5s)
-  Yellow #FFC107  — warning (WARNING-level log in last 60s)
-  Red    #E53935  — error / daemon not responding
+Colours and labels: see tray_status.py.
 """
 import shlex
 import subprocess
@@ -16,7 +11,11 @@ import threading
 import time
 from pathlib import Path
 
+from mnemostroma.tools.tray_status import COLOURS as _COLOURS
+from mnemostroma.tools.tray_status import LABELS as _LABELS
+from mnemostroma.tools.tray_status import ST_IDLE as _ST_IDLE
 from mnemostroma.tools.tray_status import detect_status as _detect_status
+from mnemostroma.tools.tray_status import tray_lock
 
 try:
     import gi
@@ -27,29 +26,6 @@ try:
     HAS_APPINDICATOR = True
 except (ImportError, ValueError):
     HAS_APPINDICATOR = False
-
-# ── Status constants ────────────────────────────────────────────
-_ST_PROCESSING = "processing"
-_ST_CONNECTED = "connected"
-_ST_IDLE = "idle"
-_ST_WARNING = "warning"
-_ST_ERROR = "error"
-
-_COLOURS = {
-    _ST_PROCESSING: "#66BB6A",  # green
-    _ST_CONNECTED: "#00ACC1",   # teal
-    _ST_IDLE: "#4A90D9",        # blue
-    _ST_WARNING: "#FFC107",     # yellow
-    _ST_ERROR: "#E53935",       # red
-}
-
-_LABELS = {
-    _ST_PROCESSING: "Mnemostroma: processing",
-    _ST_CONNECTED: "Mnemostroma: connected",
-    _ST_IDLE: "Mnemostroma: idle",
-    _ST_WARNING: "Mnemostroma: warning",
-    _ST_ERROR: "Mnemostroma: error / not running",
-}
 
 _SIZE = 64
 _POLL_SEC = 1.0
@@ -120,23 +96,35 @@ class DaemonTrayApp:
         except Exception as e:
             print(f"Error opening watch: {e}")
 
-    def _restart_daemon(self, widget=None):
-        """Restart daemon via systemctl; tray stays alive."""
+    def _run_action(self, question: str, action, done: str, failed: str) -> None:
+        """Ask, run in the background, tell the result."""
+        if self._dialog(question, Gtk.MessageType.QUESTION, Gtk.ButtonsType.YES_NO) != Gtk.ResponseType.YES:
+            return
+
+        def work():
+            try:
+                ok = action()
+            except Exception as e:
+                print(f"Tray action failed: {e}")
+                ok = False
+            GLib.idle_add(self._dialog, done if ok else failed,
+                          Gtk.MessageType.INFO if ok else Gtk.MessageType.ERROR, Gtk.ButtonsType.CLOSE)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _dialog(self, text: str, kind, buttons):
+        dialog = Gtk.MessageDialog(message_type=kind, buttons=buttons, text=text)
+        dialog.set_title("Mnemostroma")
         try:
-            from mnemostroma.tools.cleanup import restart_daemon_services
+            return dialog.run()
+        finally:
+            dialog.destroy()
 
-            def run_restart():
-                try:
-                    restart_daemon_services()
-                    print("Daemon restart initiated.")
-                except Exception as e:
-                    print(f"Error in restart: {e}")
-
-            thread = threading.Thread(target=run_restart, daemon=True)
-            thread.start()
-            print("Restart thread started.")
-        except Exception as e:
-            print(f"Error starting restart thread: {e}")
+    def _restart_daemon(self, widget=None):
+        from mnemostroma.tools.cleanup import restart_daemon_services
+        self._run_action("Restart the daemon? Memory is unavailable for about a minute.",
+                         restart_daemon_services, "The daemon was restarted.",
+                         "The daemon was not restarted. See 'mnemostroma status'.")
 
     def _apply_status(self, status: str):
         """Put the status on the icon, the panel label and the menu."""
@@ -165,16 +153,10 @@ class DaemonTrayApp:
             time.sleep(_POLL_SEC)
 
     def _clean_zombies(self, widget=None):
-        """Hard reset memory and zombies via integrated cleanup module."""
-        try:
-            from mnemostroma.tools.cleanup import emergency_cleanup
-            # Run cleanup in a background thread to prevent UI lockup
-            thread = threading.Thread(target=emergency_cleanup, args=(True,))
-            thread.daemon = True
-            thread.start()
-            print("Background emergency cleanup thread started.")
-        except Exception as e:
-            print(f"Failed to start cleanup thread: {e}")
+        from mnemostroma.tools.cleanup import run_emergency_cleanup
+        self._run_action("Stop all Mnemostroma processes and start them again?",
+                         run_emergency_cleanup, "All services were restarted.",
+                         "Not everything was restarted. Run 'mnemostroma on'.")
 
     def _init_indicator(self):
         """Initialize AppIndicator."""
@@ -232,35 +214,40 @@ class DaemonTrayApp:
         Gtk.main()
 
 
+def _run_gtk(db_path: Path, interval: int) -> None:
+    if not HAS_APPINDICATOR:
+        raise ImportError("AppIndicator3 is not available")
+    DaemonTrayApp(db_path).run()
+
+
+def _run_pyqt(db_path: Path, interval: int) -> None:
+    from .tray_pyqt import run_tray as run
+    run(db_path, interval)
+
+
+def _run_pystray(db_path: Path, interval: int) -> None:
+    from .tray_old_pystray import run_tray as run
+    run(db_path, interval)
+
+
 def run_tray(db_path: Path, interval: int = 3):
     """Start the system tray icon. Blocks until user quits.
 
-    Tries implementations in order: AppIndicator3 → PyQt6 → pystray.
+    PyQt6 first: only it has the tunnel menu, and the systemd unit runs it as well.
     """
-    if HAS_APPINDICATOR:
+    lock = tray_lock()
+    if lock.holder() is not None:
+        print("The tray is already running.")
+        return
+    for name, run in (("PyQt6", _run_pyqt), ("AppIndicator3", _run_gtk), ("pystray", _run_pystray)):
         try:
-            app = DaemonTrayApp(db_path)
-            app.run()
+            if name != "PyQt6" and not lock.acquire():  # the PyQt6 tray takes it itself
+                print("The tray is already running.")
+                return
+            run(db_path, interval)
             return
         except Exception as e:
-            print(f"AppIndicator3 failed: {e}")
+            print(f"{name} tray is not available: {e}")
 
-    # Fallback to PyQt6
-    try:
-        from .tray_pyqt import run_tray as run_pyqt
-        run_pyqt(db_path, interval)
-        return
-    except (ImportError, Exception) as e:
-        print(f"PyQt6 fallback failed: {e}")
-
-    # Fallback to pystray
-    try:
-        from .tray_old_pystray import run_tray as run_pystray
-        run_pystray(db_path, interval)
-        return
-    except (ImportError, Exception) as e:
-        print(f"pystray fallback failed: {e}")
-
-    # All failed
-    raise ImportError("No tray implementation available (tried AppIndicator3, PyQt6, pystray). "
-                      "Run: sudo apt install python3-gi gir1.2-appindicator3-0.1")
+    raise ImportError("No tray implementation available (tried PyQt6, AppIndicator3, pystray). "
+                      "Run: pip install 'mnemostroma[tray]'")

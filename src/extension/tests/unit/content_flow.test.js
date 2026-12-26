@@ -20,9 +20,12 @@ async function streamResponse(el, text) {
   stop.setAttribute('aria-label', 'Stop Response');
   document.body.appendChild(stop);
   await vi.advanceTimersByTimeAsync(1);
-  el.textContent = text;
+  for (let part = 1; part <= 4; part++) {
+    el.textContent = text.slice(0, Math.ceil(text.length * part / 4));
+    await vi.advanceTimersByTimeAsync(500);
+  }
   stop.remove();
-  await vi.advanceTimersByTimeAsync(200);
+  await vi.advanceTimersByTimeAsync(11_000);
 }
 
 describe('content script on claude.ai', () => {

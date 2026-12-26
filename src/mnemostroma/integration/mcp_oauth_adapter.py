@@ -55,7 +55,9 @@ from starlette.responses import (
 )
 from starlette.routing import Route
 
+from mnemostroma.integration.tunnel.state import get_tunnel_url
 from mnemostroma.integration.tunnel.token import get_or_create_tunnel_token
+from mnemostroma.integration.tunnel.ui_meta import get_meta
 
 from .common import (
     LOCAL_CORS_ORIGIN_REGEX,
@@ -64,6 +66,7 @@ from .common import (
     without_token_params,
     request_has_token,
     token_matches,
+    is_direct_local_request,
     is_local_owner_request,
     safe_ipc_call,
     tool_failure,
@@ -259,7 +262,7 @@ def _issue_tokens(client_id: str, grant_id: str | None = None) -> dict[str, Any]
     }
     _save_state()
     return {"access_token": access, "token_type": "bearer", "expires_in": ACCESS_TOKEN_TTL_SEC,
-            "refresh_token": f"{grant_id}.{refresh}"}
+            "refresh_token": f"{grant_id}.{refresh}", "scope": " ".join(GRANTED_SCOPES)}
 
 
 def _revoke_grant(grant_id: str) -> None:
@@ -297,8 +300,11 @@ MCP_SSE_UPSTREAM: str = "http://localhost:8765"
 _MNEMO_DIR = Path.home() / ".mnemostroma"
 _SSE_TOKEN_PATH = _MNEMO_DIR / "sse_token"
 PUBLIC_URL: str = ""
-OAUTH_METADATA: dict[str, Any] = {}
-PROTECTED_RESOURCE_METADATA: dict[str, Any] = {}
+LOCAL_PORT: int = 8769
+# There is one permission; offline_access = a refresh token, which every approval brings.
+MEMORY_SCOPE = "memory"
+GRANTED_SCOPES = [MEMORY_SCOPE, "offline_access"]
+_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource"
 CM_UPSTREAM: str = "http://localhost:3847"
 TOKEN: str = ""
 
@@ -315,7 +321,9 @@ DEFAULT_ROUTES: dict[str, dict] = {
     "/sse":                    {"auth": ["oauth", "bearer"],  "client": "claude",       "transport": "sse"},
     "/messages/":              {"auth": ["oauth", "bearer"],  "client": "claude",       "transport": "sse-messages"},
     "/mcp/chatgpt":            {"auth": ["oauth"],            "client": "chatgpt",      "transport": "streamable-http"},
-    "/mcp/grok":               {"auth": ["bearer"],           "client": "grok",         "transport": "streamable-http"},
+    "/mcp/claude":             {"auth": ["oauth", "bearer"],  "client": "claude",       "transport": "streamable-http"},
+    "/mcp/grok":               {"auth": ["oauth", "bearer"],  "client": "grok",         "transport": "streamable-http"},
+    "/mcp/gemini":             {"auth": ["oauth"],            "client": "gemini",       "transport": "streamable-http"},
     "/context-manager":        {"auth": ["bearer"],           "client": "internal",     "transport": "proxy"},
     "/context-manager/{rest:path}": {"auth": ["bearer"],      "client": "internal",     "transport": "proxy"},
 }
@@ -391,10 +399,11 @@ def _build_routes(route_cfg: dict) -> list[Route]:
         Route("/.well-known/oauth-authorization-server", oauth_metadata, methods=["GET"]),
         Route("/.well-known/oauth-protected-resource", protected_resource_metadata, methods=["GET"]),
         Route("/mcp/.well-known/oauth-protected-resource", protected_resource_metadata, methods=["GET"]),
-        Route("/.well-known/oauth-protected-resource/mcp", protected_resource_metadata, methods=["GET"]),
+        Route("/.well-known/oauth-protected-resource/{resource:path}", protected_resource_metadata, methods=["GET"]),
         Route("/register", register, methods=["POST"]),
         Route("/authorize", authorize, methods=["GET"]),
         Route("/authorize/confirm", authorize_confirm, methods=["GET", "POST"]),
+        Route("/authorize/local", authorize_local, methods=["GET", "POST"]),
         Route("/token", token, methods=["POST"]),
         Route("/health", health, methods=["GET"]),
         Route("/mcp-config", local_only(handle_mcp_config), methods=["GET"]),
@@ -459,8 +468,8 @@ class RouteRegistry:
 
 class AuthMode(Enum):
     NONE    = "none"     # Perplexity — no auth
-    BEARER  = "bearer"   # Grok, прямые вызовы
-    OAUTH   = "oauth"    # Claude, ChatGPT
+    BEARER  = "bearer"   # Claude, Grok, direct calls
+    OAUTH   = "oauth"    # every web client
     API_KEY = "api_key"  # optional ?api_key=TOKEN: open if absent, validated if present
 
 
@@ -499,6 +508,17 @@ class AuthSelector:
                     return True
         return False
 
+    def _refusal(self, request: Request) -> JSONResponse:
+        """401; on OAuth routes it names the metadata where a client learns how to sign in."""
+        headers = {}
+        if AuthMode.OAUTH in self.modes:
+            metadata = f"{_issuer(request)}{_RESOURCE_METADATA_PATH}{request.url.path}"
+            challenge = f'Bearer realm="Mnemostroma", resource_metadata="{metadata}", scope="{MEMORY_SCOPE}"'
+            if request.headers.get("authorization"):
+                challenge += ', error="invalid_token"'
+            headers["WWW-Authenticate"] = challenge
+        return JSONResponse({"error": "unauthorized"}, status_code=401, headers=headers)
+
     def _check(self, request: Request) -> bool:
         """Convenience for unit tests. Injects request.state.oauth_token into scope."""
         oauth_token = getattr(request.state, "oauth_token", None) or ""
@@ -513,7 +533,7 @@ class AuthSelector:
         async def wrapper(scope, receive, send):
             request = Request(scope, receive)
             if not self.check(request, scope):
-                response = JSONResponse({"error": "unauthorized"}, status_code=401)
+                response = self._refusal(request)
                 await response(scope, receive, send)
                 return
             if len(params) == 3:
@@ -528,7 +548,7 @@ class AuthSelector:
         async def wrapper(scope, receive, send):
             request = Request(scope, receive)
             if not self.check(request, scope):
-                response = JSONResponse({"error": "unauthorized"}, status_code=401)
+                response = self._refusal(request)
                 await response(scope, receive, send)
                 return
             await handler(scope, receive, send)
@@ -538,7 +558,7 @@ class AuthSelector:
         """Wrap Starlette handler (request → response) → проверяет auth перед вызовом."""
         async def wrapper(request: Request) -> Response:
             if not self.check(request, request.scope):
-                return JSONResponse({"error": "unauthorized"}, status_code=401)
+                return self._refusal(request)
             return await handler(request)
         return wrapper
 
@@ -642,6 +662,11 @@ def _base_url(request: Request) -> str:
     return str(request.base_url).rstrip("/")
 
 
+def _issuer(request: Request) -> str:
+    """Our public address. Clients compare it as a string, so it has one source."""
+    return PUBLIC_URL.rstrip("/") or _base_url(request)
+
+
 def _pkce_verify(verifier: str, challenge: str) -> bool:
     """PATCH (C12): constant-time comparison via hmac.compare_digest.
 
@@ -722,32 +747,34 @@ async def handle_mcp(scope, receive, send):
 # ── RFC 8414 — OAuth Server Metadata ─────────────────────────────────────────
 
 async def oauth_metadata(request: Request) -> JSONResponse:
-    if OAUTH_METADATA:
-        return JSONResponse(OAUTH_METADATA)
-    base: str = _base_url(request)
+    base = _issuer(request)
     return JSONResponse({
         "issuer": base,
         "authorization_endpoint": f"{base}/authorize",
         "token_endpoint": f"{base}/token",
         "registration_endpoint": f"{base}/register",
+        "scopes_supported": GRANTED_SCOPES,
         "response_types_supported": ["code"],
+        "response_modes_supported": ["query"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
+        "authorization_response_iss_parameter_supported": True,  # RFC 9207
     })
 
 
-async def protected_resource_metadata(request: Request) -> JSONResponse:
-    if PROTECTED_RESOURCE_METADATA:
-        return JSONResponse(PROTECTED_RESOURCE_METADATA)
-    base: str = _base_url(request)
+async def protected_resource_metadata(request: Request) -> Response:
+    """RFC 9728: every OAuth address describes itself, a client refuses the metadata of another."""
+    base = _issuer(request)
+    path = request.url.path.partition(_RESOURCE_METADATA_PATH)[2] or "/mcp"
+    entry = request.app.state.registry.match(path)
+    if entry is None or AuthMode.OAUTH not in entry.auth_modes:
+        return Response("Not Found", status_code=404)
     return JSONResponse({
-        "resource": f"{base}/mcp",
+        "resource": f"{base}{path}",
         "authorization_servers": [base],
-        # PATCH note (C6): this applies to the OAuth-protected /mcp resource
-        # specifically. Non-OAuth AuthMode.BEARER/API_KEY routes (e.g. /mcp/grok)
-        # are a separate, explicitly documented auth mechanism and are NOT
-        # covered by this RFC 9728 metadata document.
+        "scopes_supported": [MEMORY_SCOPE],
+        # The static token and ?api_key= are a separate mechanism, not described here.
         "bearer_methods_supported": ["header"],
     })
 
@@ -800,9 +827,20 @@ def _valid_redirect_uris(value: Any) -> bool:
 
 # ── /authorize — PKCE S256 ──────────────────────────────────────────────────
 
+def _query_before_warning(request: Request) -> str:
+    """Serveo shows a browser its warning first, and "Continue" there drops our query.
+
+    The same address with the query is still the referrer, so the sign-in can go on.
+    """
+    page, _, query = request.headers.get("referer", "").partition("?")
+    return query if page == f"{_issuer(request)}/authorize" else ""
+
+
 async def authorize(request: Request) -> Response:
     p: dict[str, str] = dict(request.query_params)
     required: set[str] = {"client_id", "redirect_uri", "code_challenge", "response_type"}
+    if not p and (query := _query_before_warning(request)):
+        return RedirectResponse(f"{_issuer(request)}/authorize?{query}", status_code=302)
     if not required.issubset(p):
         return JSONResponse({"error": "invalid_request"}, status_code=400)
 
@@ -862,24 +900,33 @@ def get_consent_secret() -> str:
     return value
 
 
+_PAGE_HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY"}
+
+
+def _known_chat(redirect_uri: str) -> str | None:
+    """Host of a chat we know, or None: anyone may register a client with any address."""
+    url = urlsplit(redirect_uri)
+    return url.hostname if re.match(_CONNECTOR_ORIGIN_REGEX, f"{url.scheme}://{url.netloc}") else None
+
+
 def _consent_page(request_id: str, redirect_uri: str, error: str = "") -> Response:
+    local = ""
+    if _known_chat(redirect_uri):
+        link = f"http://127.0.0.1:{LOCAL_PORT}/authorize/local?{urlencode({'request_id': request_id})}"
+        local = (f'<p><a href="{link}"><b>Approve on this computer</b></a></p>'
+                 "<p>Works in a browser on the computer where Mnemostroma runs. On another device:</p>")
     page = (
         "<html><body><h2>Allow access to your Mnemostroma memory?</h2>"
         f"<p>The client will be redirected to <code>{html.escape(redirect_uri)}</code></p>"
-        f"<p>{html.escape(error)}</p>"
+        f"<p>{html.escape(error)}</p>{local}"
         '<form method="post" action="authorize/confirm">'
         f'<input type="hidden" name="request_id" value="{request_id}">'
         "<p>Secret from <code>~/.mnemostroma/oauth_consent_secret</code>:</p>"
-        '<input type="password" name="secret" required autofocus>'
+        '<input type="password" name="secret" autocomplete="current-password" required autofocus>'
         '<button type="submit">Allow</button></form>'
         "<p>If you did not start this connection, close this tab.</p></body></html>"
     )
-    return Response(
-        page,
-        status_code=401 if error else 200,
-        media_type="text/html",
-        headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"},
-    )
+    return Response(page, status_code=401 if error else 200, media_type="text/html", headers=_PAGE_HEADERS)
 
 
 def _dead_request_page(message: str) -> Response:
@@ -887,7 +934,7 @@ def _dead_request_page(message: str) -> Response:
 
 
 async def authorize_confirm(request: Request) -> Response:
-    """The only place where an authorization code is created: after the owner's secret."""
+    """Approval from any device: with the owner's secret."""
     form: Any = await request.form() if request.method == "POST" else {}
     request_id = str(form.get("request_id", ""))
     entry = _open_request(request_id)
@@ -908,6 +955,41 @@ async def authorize_confirm(request: Request) -> Response:
             return _dead_request_page("Too many wrong secrets. Start the connection again.")
         return _consent_page(request_id, entry["redirect_uri"], "Wrong secret.")
 
+    return _approve(request, entry)
+
+
+async def authorize_local(request: Request) -> Response:
+    """Approval without the secret: being at the owner's computer proves as much as reading its file.
+
+    The address works only for a direct local call. A web page can open it but not press the
+    button: framing is denied and the form must come from this very page.
+    """
+    if not is_direct_local_request(request.headers):
+        return Response("Not Found", status_code=404)
+    if request.method == "POST":
+        if request.headers.get("origin") != f"http://{request.headers['host']}":
+            return JSONResponse({"error": "forbidden"}, status_code=403)
+        request_id = str((await request.form()).get("request_id", ""))
+    else:
+        request_id = request.query_params.get("request_id", "")
+    entry = _open_request(request_id)
+    chat = _known_chat(entry["redirect_uri"]) if entry else None
+    if not entry or not chat:
+        return _dead_request_page("Invalid or expired authorization request.")
+    if request.method == "POST":
+        return _approve(request, entry)
+    return Response(
+        f"<html><body><h2>Allow {html.escape(chat)} to read your Mnemostroma memory?</h2>"
+        "<p>Only if you have just started this connection yourself. Otherwise close this tab.</p>"
+        '<form method="post" action="/authorize/local">'
+        f'<input type="hidden" name="request_id" value="{request_id}">'
+        f'<button type="submit">Allow {html.escape(chat)}</button></form></body></html>',
+        media_type="text/html", headers=_PAGE_HEADERS,
+    )
+
+
+def _approve(request: Request, entry: dict[str, Any]) -> Response:
+    """The only place where an authorization code is created: after the owner's approval."""
     _spend_request(entry)
     _approve_client(entry["client_id"], entry["client"])
     code: str = secrets.token_urlsafe(32)
@@ -917,7 +999,7 @@ async def authorize_confirm(request: Request) -> Response:
         "redirect_uri": entry["redirect_uri"],
         "expires": time.time() + AUTHORIZATION_CODE_TTL_SEC,  # PATCH (C11): 60s
     }
-    query = {"code": code}
+    query = {"code": code, "iss": _issuer(request)}
     if entry["state"]:
         query["state"] = entry["state"]
     separator = "&" if "?" in entry["redirect_uri"] else "?"
@@ -1164,7 +1246,7 @@ async def _probe_daemon_status() -> str:
 
 
 async def handle_mcp_config(request: Request) -> JSONResponse:
-    serveo_url = _read_serveo_url()
+    serveo_url = _read_serveo_url() or get_tunnel_url()
     tunnel_token = _read_tunnel_token()
     route_cfg = getattr(request.scope.get("app", {}).state, "route_config", None) or load_route_config()
     routes = route_cfg.routes if isinstance(route_cfg, FullRouteConfig) else route_cfg
@@ -1173,10 +1255,11 @@ async def handle_mcp_config(request: Request) -> JSONResponse:
         auth_modes = cfg.get("auth", [])
         base_url = f"{serveo_url}{path}" if serveo_url else None
 
-        has_oauth = "oauth" in auth_modes
         has_bearer = "bearer" in auth_modes
+        # Grok may offer no sign-in: give it the link that carries a key as well
+        needs_token = has_bearer and ("oauth" not in auth_modes or get_meta(cfg.get("client", ""))["needs_token"])
 
-        if has_bearer and not has_oauth and tunnel_token and base_url:
+        if needs_token and tunnel_token and base_url:
             full_url = f"{base_url}?api_key={link_token(tunnel_token)}"
         else:
             full_url = base_url
@@ -1188,7 +1271,7 @@ async def handle_mcp_config(request: Request) -> JSONResponse:
             "client": cfg.get("client"),
             "transport": cfg.get("transport"),
             "bearer_token": tunnel_token if has_bearer else None,
-            "needs_token": has_bearer and not has_oauth,
+            "needs_token": needs_token,
         }
     return JSONResponse({
         "serveo_url": serveo_url,
@@ -1308,10 +1391,11 @@ _SERVICE_ENTRIES: dict[str, RouteEntry] = {
     "/.well-known/oauth-authorization-server":      RouteEntry([AuthMode.NONE], oauth_metadata, ["GET"]),
     "/.well-known/oauth-protected-resource":        RouteEntry([AuthMode.NONE], protected_resource_metadata, ["GET"]),
     "/mcp/.well-known/oauth-protected-resource":    RouteEntry([AuthMode.NONE], protected_resource_metadata, ["GET"]),
-    "/.well-known/oauth-protected-resource/mcp":    RouteEntry([AuthMode.NONE], protected_resource_metadata, ["GET"]),
+    "/.well-known/oauth-protected-resource/{resource:path}": RouteEntry([AuthMode.NONE], protected_resource_metadata, ["GET"]),
     "/register":          RouteEntry([AuthMode.NONE], register,          ["POST"]),
     "/authorize":         RouteEntry([AuthMode.NONE], authorize,         ["GET"]),
     "/authorize/confirm": RouteEntry([AuthMode.NONE], authorize_confirm, ["GET", "POST"]),
+    "/authorize/local":   RouteEntry([AuthMode.NONE], authorize_local,   ["GET", "POST"]),
     "/token":             RouteEntry([AuthMode.NONE], token,             ["POST"]),
     "/health":            RouteEntry([AuthMode.NONE], health,            ["GET"]),
     "/mcp-config":        RouteEntry([AuthMode.NONE], local_only(handle_mcp_config), ["GET"]),
@@ -1583,7 +1667,7 @@ class DebugMiddleware:
 
 # Web clients whose pages may read MCP responses; everybody else gets no CORS headers.
 _CONNECTOR_ORIGIN_REGEX = (
-    r"^https://([a-z0-9-]+\.)*(claude\.ai|claude\.com|chatgpt\.com|openai\.com|perplexity\.ai|grok\.com|x\.ai)$"
+    r"^https://([a-z0-9-]+\.)*(claude\.ai|claude\.com|chatgpt\.com|openai\.com|perplexity\.ai|grok\.com|x\.ai|gemini\.google\.com)$"
 )
 
 
@@ -1598,7 +1682,8 @@ class OAuthCORSMiddleware:
         self.public = CORSMiddleware(app, allow_origins=["*"], **common)
         self.data = CORSMiddleware(
             app, allow_origins=extra,
-            allow_origin_regex=f"{LOCAL_CORS_ORIGIN_REGEX}|{_CONNECTOR_ORIGIN_REGEX}", **common)
+            allow_origin_regex=f"{LOCAL_CORS_ORIGIN_REGEX}|{_CONNECTOR_ORIGIN_REGEX}",
+            expose_headers=["WWW-Authenticate"], **common)
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
@@ -1667,7 +1752,6 @@ def make_app(
             stateless=True,
         )
         app.state.sm = sm
-        app.state.registry = registry
         app.state.metrics = metrics
         app.state.watcher = watcher
         app.state.route_config = full_config
@@ -1681,7 +1765,7 @@ def make_app(
         await watcher.stop()
         app.state.sm = None
 
-    return Starlette(
+    app = Starlette(
         lifespan=_lifespan,
         routes=[Route("/{path:path}", endpoint=router)],
         middleware=[
@@ -1692,6 +1776,8 @@ def make_app(
             Middleware(ServeoHeaderASGIMiddleware),
         ],
     )
+    app.state.registry = registry
+    return app
 
 
 app: Starlette = make_app()
@@ -1714,24 +1800,8 @@ if __name__ == "__main__":
                         help="Public URL for OAuth endpoints (e.g., https://alice.serveo.net)")
     args: argparse.Namespace = parser.parse_args()
     PUBLIC_URL = args.public_url
+    LOCAL_PORT = args.port
     load_state(_MNEMO_DIR / "oauth_state.json")
-
-    OAUTH_METADATA.update({
-        "issuer": PUBLIC_URL,
-        "authorization_endpoint": f"{PUBLIC_URL}/authorize",
-        "token_endpoint": f"{PUBLIC_URL}/token",
-        "registration_endpoint": f"{PUBLIC_URL}/register",
-        "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code", "refresh_token"],
-        "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
-    })
-
-    PROTECTED_RESOURCE_METADATA.update({
-        "resource": f"{PUBLIC_URL}/mcp",
-        "authorization_servers": [PUBLIC_URL],
-        "bearer_methods_supported": ["header"],
-    })
 
     log_level = _configure_logging(os.environ.get("MNEMOSTROMA_DEBUG", "0"))
     quiet_uvicorn_shutdown()

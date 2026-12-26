@@ -1,13 +1,5 @@
 /** @file chatgpt.js — Adapter for chatgpt.com */
 
-import { STREAM_END_SETTLE_MS } from '../../shared/constants.js';
-
-const STOP_SELECTORS = [
-  '[aria-label="Stop streaming"]',
-  '[aria-label="Stop generating"]',
-  '[aria-label="Stop"]',
-].join(', ');
-
 const REGENERATE_SELECTORS = [
   '[aria-label="Regenerate"]',
   '[aria-label="Regenerate response"]',
@@ -22,38 +14,6 @@ export function extractChatId(url) {
   } catch {
     return null;
   }
-}
-
-export function initSubmitListener(_cb) {}
-
-/**
- * Дебаунс 50мс снижает нагрузку от тысяч мутаций при стриминге.
- * @param {string} _selector
- * @param {() => void} cb
- */
-export function getStreamEndSignal(_selector, cb) {
-  let wasStreaming = false;
-  let checkTimer  = null;
-
-  const observer = new MutationObserver(() => {
-    if (checkTimer) return;
-    checkTimer = setTimeout(() => {
-      checkTimer = null;
-      const stopBtn = document.querySelector(STOP_SELECTORS);
-
-      if (stopBtn) {
-        wasStreaming = true;
-        return;
-      }
-
-      if (wasStreaming) {
-        wasStreaming = false;
-        setTimeout(cb, STREAM_END_SETTLE_MS);
-      }
-    }, 50);
-  });
-
-  observer.observe(document.body, { childList: true, subtree: true });
 }
 
 /**

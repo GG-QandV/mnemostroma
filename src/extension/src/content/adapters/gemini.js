@@ -1,71 +1,30 @@
 /** @file gemini.js — Adapter for gemini.google.com */
 
-import { STREAM_END_SETTLE_MS } from '../../shared/constants.js';
-
-const STOP_SELECTORS = [
-  '.stop-button',
-  '[aria-label="Stop"]',
-  '[aria-label="Stop generating response"]',
-].join(', ');
-
-const REGENERATE_SELECTORS = [
-  '[aria-label="Regenerate draft"]',
-  '[aria-label="Regenerate"]',
-  '[aria-label="Retry"]',
-].join(', ');
+/** Where index.js keeps the id seen in Gemini's own responses. */
+export const CHAT_ID_KEY = 'mnemo_gemini_chat_id';
 
 /**
- * Извлекает chat_id из всех доступных источников.
- * Уровень 1: data-атрибуты в DOM
- * Уровень 2: window.__mnemo_gemini_chat_id (fetch interceptor из index.js)
- * Уровень 3: sessionStorage
- * Уровень 4: crypto.randomUUID() → sessionStorage
- *
- * ВАЖНО: уровень 2 при старте всегда пуст — interceptor ещё не сработал.
- * index.js должен переинициализировать сессию когда interceptor найдёт реальный ID.
- *
- * Всегда возвращает string (UUID если реальный ID недоступен).
- * Никогда не возвращает null в отличие от других адаптеров.
- * @param {string} _url
+ * Chat id: address, page attributes, the id seen in a response, a generated one.
+ * Never null, unlike the other adapters: a new Gemini chat has no id in its address.
+ * @param {string} url
  * @returns {string}
  */
-export function extractChatId(_url) {
-  const domEl = document.querySelector('[data-thread-id], [data-conversation-id]');
-  if (domEl) {
-    const id = domEl.dataset.threadId ?? domEl.dataset.conversationId;
-    if (id) return id;
-  }
-  if (typeof window.__mnemo_gemini_chat_id === 'string' && window.__mnemo_gemini_chat_id.length > 0) return window.__mnemo_gemini_chat_id;
-  try { const stored = sessionStorage.getItem('mnemo_gemini_chat_id'); if (stored) return stored; } catch {}
+export function extractChatId(url) {
+  const fromUrl = String(url).match(/\/(?:app|gem\/[^/]+)\/([a-zA-Z0-9_-]+)/);
+  if (fromUrl) return fromUrl[1];
+  const el = document.querySelector('[data-thread-id], [data-conversation-id]');
+  const fromPage = el?.dataset.threadId ?? el?.dataset.conversationId;
+  if (fromPage) return fromPage;
+  try {
+    const stored = sessionStorage.getItem(CHAT_ID_KEY);
+    if (stored) return stored;
+  } catch { /* storage is blocked: generate below */ }
   const id = crypto.randomUUID();
-  try { sessionStorage.setItem('mnemo_gemini_chat_id', id); } catch {}
+  try { sessionStorage.setItem(CHAT_ID_KEY, id); } catch { /* same */ }
   return id;
 }
 
-export function initSubmitListener(cb) {
-  let wasGenerating = false;
-  setInterval(() => {
-    const spinners = document.querySelectorAll('.loading-content-spinner-container, .mat-mdc-progress-spinner');
-    let isGenerating = false;
-    for (const s of spinners) {
-      if (s.getBoundingClientRect().width > 0 && window.getComputedStyle(s).visibility !== 'hidden') {
-        isGenerating = true;
-        break;
-      }
-    }
-    
-    if (isGenerating && !wasGenerating) {
-      wasGenerating = true;
-    } else if (!isGenerating && wasGenerating) {
-      wasGenerating = false;
-      const allRes = document.querySelectorAll('message-content, .model-response-text');
-      const responseEl = allRes.length ? allRes[allRes.length - 1] : null;
-      if (responseEl) cb(responseEl);
-    }
-  }, 500);
-}
-
-export function extractUserMessage(selector = '.user-query') {
+export function extractUserMessage(selector = 'user-query, .user-query') {
   try {
     const messages = document.querySelectorAll(selector);
     if (messages.length === 0) return '';

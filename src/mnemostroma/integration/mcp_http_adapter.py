@@ -36,13 +36,13 @@ from .common import (
     request_has_token,
     token_matches,
     safe_ipc_call,
-    observe_fields,
     tool_failure,
     tool_result_text,
 )
 from .body_limit import MIB, BodyLimitMiddleware
 
 # ── Tool list (keep in sync with mcp_stdio_adapter.py) ──────────────
+from .observe_intake import ObserveIntake, extension_version
 from .mcp_stdio_adapter import _TOOLS  # Reuse tools definition from stdio adapter
 
 # ── MCP Server factory ────────────────────────────────────────────────
@@ -118,7 +118,8 @@ async def handle_mcp(scope, receive, send):
 async def handle_health(request: Request):
     try:
         await safe_ipc_call("ctx_active", {})
-        return JSONResponse({"status": "ok", "daemon": "connected", "mcpConfirmed": True})
+        return JSONResponse({"status": "ok", "daemon": "connected", "mcpConfirmed": True,
+                             "extension_version": extension_version()})
     except Exception as e:
         logger.warning("health: daemon unreachable: %s", e)
         return JSONResponse({"status": "error", "daemon": "disconnected"}, status_code=503)
@@ -132,6 +133,9 @@ from mnemostroma.integration.tunnel.observe_handlers import (
 )
 
 
+_intake = ObserveIntake()
+
+
 async def handle_observe(request: Request):  # PATCH-2026-05-17
     # Localhost (extension) or valid token required
     auth = request.headers.get("X-Mnemo-Token")
@@ -139,11 +143,8 @@ async def handle_observe(request: Request):  # PATCH-2026-05-17
         return JSONResponse({"error": "unauthorized"}, status_code=401)
     try:
         data = await request.json()
-        session_id, text = observe_fields(data)
-        if not session_id or not text:
+        if not await _intake.receive(data, lambda args: safe_ipc_call("observe", args)):
             return JSONResponse({"error": "missing session_id or text"}, status_code=400)
-        
-        await safe_ipc_call("observe", {"session_id": session_id, "text": text})
         return JSONResponse({"ok": True})
     except ValueError:
         return JSONResponse({"error": "invalid JSON"}, status_code=400)

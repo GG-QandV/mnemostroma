@@ -6,8 +6,10 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from mnemostroma.core.instance_lock import InstanceLock
 from mnemostroma.core.tasks import spawn
@@ -23,6 +25,7 @@ from .state import (
     write_pid_record,
 )
 from .token import get_or_create_tunnel_token
+from .ui_meta import chat_routes, get_meta
 
 logger = logging.getLogger("mnemostroma.tunnel.manager")
 
@@ -50,6 +53,9 @@ ADAPTER_RESPAWN_WINDOW_SEC: float = 300.0
 ADAPTER_HEALTHCHECK_INTERVAL_SEC: float = 15.0
 ADAPTER_HEALTHCHECK_TIMEOUT_SEC: float = 3.0
 CLOUDFLARED_RETRY_DELAY_SEC: float = 5.0
+# Serveo drops an address without HTTP traffic for about an hour, and ssh does not notice.
+SERVEO_PING_INTERVAL_SEC: float = 25 * 60.0
+SERVEO_PING_RETRY_SEC: float = 60.0
 
 
 def _load_tunnel_config() -> dict[str, Any]:
@@ -149,9 +155,53 @@ async def _adapter_port_healthy(timeout: float) -> bool:
         return False
 
 
+def _serveo_answer(url: str) -> bool | None:
+    """True: our adapter answered; False: Serveo says the address leads nowhere; None: unknown."""
+    import httpx
+    try:
+        # Nothing secret is sent and the reply is not trusted with anything, so a machine
+        # without a usable list of root certificates may ping as well.
+        reply = httpx.get(f"{url}/health", timeout=10, verify=False,
+                          headers={"serveo-skip-browser-warning": "true"})
+    except httpx.HTTPError as e:  # no network: ssh finds that out by itself
+        logger.debug("tunnel ping failed: %s", type(e).__name__)
+        return None
+    if reply.status_code == 429:
+        return None
+    return reply.status_code == 200 and "mcpConfirmed" in reply.text
+
+
+async def _keep_serveo_alive(tunnel_mgr: "ServeoTunnelManager", stop_event: asyncio.Event) -> None:
+    """Traffic for an idle tunnel, and a new connection when its address is dead."""
+    delay, dead = SERVEO_PING_INTERVAL_SEC, 0
+    while True:
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=delay)
+            return
+        except asyncio.TimeoutError:
+            delay = SERVEO_PING_RETRY_SEC
+        url = tunnel_mgr.public_url
+        # Without an address it is reconnecting; a stopped adapter is the supervisor's business.
+        if not url or not await _adapter_port_healthy(ADAPTER_HEALTHCHECK_TIMEOUT_SEC):
+            continue
+        answer = await asyncio.to_thread(_serveo_answer, url)
+        if answer is not False:
+            dead = 0
+            if answer:
+                delay = SERVEO_PING_INTERVAL_SEC
+            continue
+        dead += 1
+        if dead >= 2:
+            logger.warning("the tunnel address does not answer, connecting again")
+            tunnel_mgr.reconnect()
+            dead = 0
+
+
 async def _supervise_adapter(
     public_url: str, adapter_log_file, stop_event: asyncio.Event,
     adapter_proc: "asyncio.subprocess.Process",
+    current_url: Callable[[], str | None] = lambda: None,
+    on_new_url: Callable[[str], None] = lambda url: None,
 ) -> "asyncio.subprocess.Process":
     """Returns the currently-live adapter Process (may differ from the one
     passed in, if it was respawned) so the caller can shut down the right PID."""
@@ -205,6 +255,16 @@ async def _supervise_adapter(
             ok = await _respawn(f"exited unexpectedly (code={proc.returncode})")
             if not ok:
                 return proc
+            proc = await _spawn_adapter_proc(public_url, adapter_log_file)
+            _mark_state_pid(proc.pid)
+            continue
+
+        if (new_url := current_url()) and new_url != public_url:
+            # The adapter names its address to the clients: with the old one nobody can sign in.
+            logger.warning("the tunnel has a new address, connect the chats to it: %s", new_url)
+            public_url = new_url
+            on_new_url(public_url)
+            await _stop_adapter(proc)
             proc = await _spawn_adapter_proc(public_url, adapter_log_file)
             _mark_state_pid(proc.pid)
             continue
@@ -430,7 +490,13 @@ async def _run_provider(provider: str | None) -> None:
         except NotImplementedError:
             pass  # Windows
 
-    adapter_proc = await _supervise_adapter(public_url, adapter_log_file, stop_event, adapter_proc)
+    pinger = spawn(_keep_serveo_alive(tunnel_mgr, stop_event), name="serveo-ping")
+    adapter_proc = await _supervise_adapter(
+        public_url, adapter_log_file, stop_event, adapter_proc,
+        current_url=lambda: tunnel_mgr.public_url,
+        on_new_url=lambda url: _save_tunnel_url(subdomain, url),
+    )
+    pinger.cancel()
     adapter_log_file.close()
     await _shutdown(adapter_proc, tunnel_mgr)
 
@@ -471,45 +537,42 @@ async def _shutdown(
         print("  ✓ Stopped.")
 
 
+def _serveo_notice(url: str) -> str:
+    """What to do when Serveo gave a temporary address instead of the reserved name."""
+    host = urlsplit(url).hostname or ""
+    subdomain = _load_tunnel_config().get("subdomain")
+    if not host.endswith((".serveo.net", ".serveousercontent.com")) or (
+            subdomain and host.startswith(f"{subdomain}.")):
+        return ""
+    return """
+  ⚠ This is a temporary address: without a free Serveo account the tunnel ends after
+    10 minutes and the address may change. For a permanent one, once:
+      1. Create a key for Serveo only:  ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_serveo
+      2. Add its public part (~/.ssh/id_serveo.pub) at https://console.serveo.net/ssh/keys
+      3. mnemostroma tunnel stop
+         mnemostroma tunnel start --subdomain <your-name>"""
+
+
 def _print_connection_guide(url: str, token: str) -> None:
-    print(f"""  ┌─────────────────────────────────────────────────────────────┐
-  │ 🌐  YOUR BASE MCP SERVER URL:                                │
-  │     {url:<48}│
-  └─────────────────────────────────────────────────────────────┘
+    """Addresses and steps per chat, the same as in the tray and the browser popup."""
+    from mnemostroma.integration.mcp_oauth_adapter import DEFAULT_ROUTES, load_route_config
+    try:
+        routes = load_route_config().routes
+    except (OSError, ValueError) as e:
+        logger.warning("routes.json is broken, showing the built-in addresses: %s", e)
+        routes = DEFAULT_ROUTES
 
-  🚀 CONNECT YOUR CHATS (STEP-BY-STEP):
-  
-  [Phase 0] Perplexity:
-    1. Log into Perplexity and open Settings (from the left menu)
-    2. On the right side, below the search bar, click the "+ Custom connector" button
-    3. In the popup, enter a short Name (e.g. mnemo). Description is optional
-    4. Paste EXACT URL: {url}/mcp
-    5. Select Authorization: None and Type: Streamable HTTP
-    6. Press "Done" and refresh the page (F5) to see the tools
+    print(f"\n  🌐 Tunnel: {url}{_serveo_notice(url)}\n\n  Connect your chats:")
+    for path, cfg in chat_routes(routes):
+        meta = get_meta(cfg["client"])
+        print(f"\n  {meta['icon']} {meta['label']}\n     URL:   {url}{path}\n     Where: {meta['hint']}")
+        if meta["needs_token"] and "bearer" in cfg.get("auth", []):
+            print("     Token: run `mnemostroma tunnel status` to see it")
+    print("""
+  When a chat opens our sign-in page, press "Approve on this computer".
+  On another device enter the secret from ~/.mnemostroma/oauth_consent_secret
+  Serveo may show its own warning first: press the button that continues.
 
-  [Phase 1] Claude.ai:
-    1. Open settings -> Connectors -> Customize
-    2. Next to the "Connectors" title (near the search icon), click the plus (+) button
-    3. Select 'Add custom connector'
-    4. Set Name to: mnemo
-    5. Paste EXACT URL: {url}/sse
-    6. Leave 'Advanced' section as-is and click 'Add'
-    7. On the right, under 'Tool permissions' -> 'Other tools'
-    8. Select 'Always allow' for all listed tools
-
-  [Phase 2] ChatGPT:
-    1. Go to ChatGPT settings -> GPTs / Integrations -> Add MCP
-    2. Select Type: HTTP
-    3. Paste EXACT URL: {url}/mcp
-
-  [Phase 3] Grok:
-    1. Go to Grok settings -> Connected Services -> Add MCP
-    2. Select Type: SSE
-    3. Paste EXACT URL: {url}/sse
-    4. Paste Bearer Token: run `mnemostroma tunnel status` to see it
-
-  ℹ️ To stop the tunnel at any time, run:
-     mnemostroma tunnel stop
-
-  📋 Adapter debug log: ~/.mnemostroma/adapter.log
+  Stop the tunnel:  mnemostroma tunnel stop
+  Adapter log:      ~/.mnemostroma/adapter.log
 """)

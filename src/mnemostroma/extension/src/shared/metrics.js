@@ -51,29 +51,3 @@ export async function incrementMetric(providerId, metricKey) {
     await api.storage.local.set({ [key]: metrics });
   }
 }
-
-/**
- * Рассчитать процентные показатели на основе сырых счетчиков.
- * @param {Object} metrics
- * @returns {Object}
- */
-export function calculateRates(metrics) {
-  const total = metrics[METRIC_KEYS.TOTAL] || 0;
-  if (total === 0) return {
-    transport_success_rate: 0,
-    dom_fallback_rate: 0,
-    parse_error_rate: 0,
-    duplicate_drop_rate: 0,
-    finalization_timeout_rate: 0,
-    sample_size: 0
-  };
-
-  return {
-    transport_success_rate:    (metrics[METRIC_KEYS.TRANSPORT_SUCCESS] / total) * 100,
-    dom_fallback_rate:         (metrics[METRIC_KEYS.DOM_FALLBACK] / total) * 100,
-    parse_error_rate:          (metrics[METRIC_KEYS.PARSE_ERROR] / total) * 100,
-    duplicate_drop_rate:       (metrics[METRIC_KEYS.DUPLICATE_DROP] / total) * 100,
-    finalization_timeout_rate: (metrics[METRIC_KEYS.TIMEOUT] / total) * 100,
-    sample_size: total
-  };
-}

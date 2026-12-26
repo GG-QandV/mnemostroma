@@ -30,6 +30,10 @@ def validate_tool_args(name: str, args: Any) -> None:
         if not isinstance(args[key], str):
             raise ToolArgumentError(f"argument '{key}' must be a string")
 
+    observed_at = args.get("observed_at") if name == "observe" else None
+    if observed_at is not None and (isinstance(observed_at, bool) or not isinstance(observed_at, (int, float))):
+        raise ToolArgumentError("argument 'observed_at' must be a number")
+
     schema = _SCHEMAS.get(name)
     if schema is None:
         return

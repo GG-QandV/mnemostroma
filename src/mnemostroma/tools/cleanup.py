@@ -30,8 +30,8 @@ _DEFAULT_START_UNITS = (
 )
 
 
-def restart_daemon_services() -> None:
-    """Restart daemon via systemctl without stopping the tray.
+def restart_daemon_services() -> bool:
+    """Restart the daemon. False if it could not be restarted.
 
     systemd handles the cascade via BindsTo/Wants in the unit files.
     Fallback for non-systemd: _cmd_off() + _cmd_on() (blocks caller thread up to ~60s).
@@ -39,18 +39,46 @@ def restart_daemon_services() -> None:
     import shutil
     if sys.platform != "win32" and shutil.which("systemctl"):
         try:
-            subprocess.run(
+            res = subprocess.run(
                 ["systemctl", "--user", "restart", "mnemostroma-daemon"],
                 capture_output=True,
             )
         except Exception as e:
             print(f"systemctl restart failed: {e}")
-        return
+            return False
+        return res.returncode == 0
     # Non-systemd fallback
     from mnemostroma.cli.commands import _cmd_off, _cmd_on
-    _cmd_off()
-    time.sleep(1)
-    _cmd_on()
+    try:
+        _cmd_off()
+        time.sleep(1)
+        _cmd_on()
+    except SystemExit as e:  # the CLI reports a failed start this way
+        return not e.code
+    return True
+
+
+def run_emergency_cleanup() -> bool:
+    """``emergency_cleanup`` for the tray: in a unit of its own.
+
+    A tray unit installed by an older release is bound to the daemon. Stopping the
+    daemon ends the tray, and a cleanup running inside it would never start anything again.
+    """
+    import shutil
+    if not sys.platform.startswith("linux") or not shutil.which("systemd-run"):
+        return emergency_cleanup(True)
+    try:
+        res = subprocess.run(
+            ["systemd-run", "--user", "--collect", "--quiet", "--wait",
+             sys.executable, "-m", "mnemostroma.tools.cleanup"],
+            capture_output=True, text=True, timeout=180,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"Cleanup did not finish: {e}")
+        return False
+    if res.returncode != 0:
+        print(f"Cleanup failed (exit {res.returncode}): {res.stderr.strip()}")
+    return res.returncode == 0
 
 
 def _systemctl(verb: str, unit: str, timeout: int) -> "subprocess.CompletedProcess[str] | None":
@@ -252,3 +280,7 @@ def emergency_cleanup(restart_services: bool = True) -> bool:
         elif states_known:
             print("Services restarted successfully.")
     return ok and states_known
+
+
+if __name__ == "__main__":
+    sys.exit(0 if emergency_cleanup(True) else 1)

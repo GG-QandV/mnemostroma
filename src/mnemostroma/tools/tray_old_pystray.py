@@ -4,12 +4,7 @@
 Floating coloured circle in the OS taskbar/tray that reflects
 the live health of the Mnemostroma daemon.
 
-Colour legend:
-  Blue   #4A90D9  — idle / waiting (no activity >30s)
-  Teal   #00ACC1  — connected / recent (activity 5–30s ago)
-  Green  #66BB6A  — processing (activity in last 5s)
-  Yellow #FFC107  — warning (WARNING-level log in last 60s)
-  Red    #E53935  — error / daemon not responding
+Colours and labels: see tray_status.py.
 
 Install extras: pip install mnemostroma[tray]
 Usage:          mnemostroma tray [--db logs.db] [--interval 3]
@@ -18,30 +13,10 @@ import threading
 import time
 from pathlib import Path
 
+from mnemostroma.tools.tray_status import COLOURS as _COLOURS
+from mnemostroma.tools.tray_status import LABELS as _LABELS
+from mnemostroma.tools.tray_status import ST_IDLE as _ST_IDLE
 from mnemostroma.tools.tray_status import detect_status as _detect_status
-
-# ── Status constants ────────────────────────────────────────────
-_ST_PROCESSING = "processing"
-_ST_CONNECTED  = "connected"
-_ST_IDLE       = "idle"
-_ST_WARNING    = "warning"
-_ST_ERROR      = "error"
-
-_COLOURS = {
-    _ST_PROCESSING: (102, 187, 106),   # #66BB6A green  — active right now
-    _ST_CONNECTED:  (0,   172, 193),   # #00ACC1 teal   — connected, idle
-    _ST_IDLE:       (74,  144, 217),   # #4A90D9 blue   — waiting
-    _ST_WARNING:    (255, 193, 7),     # #FFC107 yellow — warnings
-    _ST_ERROR:      (229, 57,  53),    # #E53935 red    — error
-}
-
-_LABELS = {
-    _ST_PROCESSING: "Mnemostroma: processing",
-    _ST_CONNECTED:  "Mnemostroma: connected",
-    _ST_IDLE:       "Mnemostroma: idle",
-    _ST_WARNING:    "Mnemostroma: warning",
-    _ST_ERROR:      "Mnemostroma: error / not running",
-}
 
 _SIZE = 64   # icon canvas size in px
 _R    = 28   # circle radius
@@ -53,7 +28,8 @@ def _make_icon(status: str):
     img = Image.new("RGBA", (_SIZE, _SIZE), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     cx, cy = _SIZE // 2, _SIZE // 2
-    rgb = _COLOURS.get(status, _COLOURS[_ST_IDLE])
+    colour = _COLOURS.get(status, _COLOURS[_ST_IDLE])
+    rgb = tuple(int(colour[i:i + 2], 16) for i in (1, 3, 5))
 
     # Shadow
     shadow_offset = 2
@@ -105,48 +81,44 @@ def run_tray(db_path: Path, interval: int = 3):
     def _on_quit(icon, item):
         icon.stop()
 
-    def _on_status(icon, item):
-        """Show current status in a notification (best-effort)."""
-        status = current_status[0]
+    def _notify(icon, text):
         try:
-            icon.notify(_LABELS[status], "Mnemostroma")
+            icon.notify(text, "Mnemostroma")
         except (NotImplementedError, RuntimeError, OSError, AttributeError) as e:
-            print(f"Notification failed: {e}")  # notifications not supported on all platforms
+            print(f"Notification failed: {e}: {text}")  # not supported on all platforms
+
+    def _on_status(icon, item):
+        _notify(icon, _LABELS[current_status[0]])
+
+    def _in_background(icon, action, done, failed):
+        def work():
+            try:
+                ok = action()
+            except Exception as e:
+                print(f"Tray action failed: {e}")
+                ok = False
+            _notify(icon, done if ok else failed)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _restart_daemon(icon, item):
-        """Restart daemon via systemctl; tray stays alive."""
-        try:
-            from mnemostroma.tools.cleanup import restart_daemon_services
-
-            def run_restart():
-                try:
-                    restart_daemon_services()
-                    print("Daemon restart initiated.")
-                except Exception as e:
-                    print(f"Error in restart: {e}")
-
-            thread = threading.Thread(target=run_restart, daemon=True)
-            thread.start()
-            print("Restart thread started.")
-        except Exception as e:
-            print(f"Error starting restart cascade: {e}")
+        from mnemostroma.tools.cleanup import restart_daemon_services
+        _in_background(icon, restart_daemon_services, "The daemon was restarted.",
+                       "The daemon was not restarted. See 'mnemostroma status'.")
 
     def _clean_zombies(icon, item):
-        """Hard reset memory and zombies via integrated cleanup module."""
-        try:
-            from mnemostroma.tools.cleanup import emergency_cleanup
-            # Run cleanup in a background thread to prevent UI lockup
-            thread = threading.Thread(target=emergency_cleanup, args=(True,))
-            thread.daemon = True
-            thread.start()
-            print("Background emergency cleanup thread started.")
-        except Exception as e:
-            print(f"Failed to start cleanup thread: {e}")
+        from mnemostroma.tools.cleanup import run_emergency_cleanup
+        _in_background(icon, run_emergency_cleanup, "All services were restarted.",
+                       "Not everything was restarted. Run 'mnemostroma on'.")
+
+    # pystray has no dialogs: a second click in a submenu is the confirmation
+    def _confirmed(title, handler):
+        return pystray.MenuItem(title, pystray.Menu(pystray.MenuItem("Yes, do it", handler)))
 
     menu = pystray.Menu(
         pystray.MenuItem("Status", _on_status),
-        pystray.MenuItem("Restart Daemon", _restart_daemon),
-        pystray.MenuItem("Hard RAM Reset (Emergency)", _clean_zombies),
+        _confirmed("Restart Daemon", _restart_daemon),
+        _confirmed("Hard RAM Reset (Emergency)", _clean_zombies),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit", _on_quit),
     )

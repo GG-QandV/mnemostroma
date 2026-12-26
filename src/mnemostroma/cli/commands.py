@@ -17,6 +17,7 @@ from pathlib import Path
 import psutil
 
 from mnemostroma.core.instance_lock import InstanceLock
+from mnemostroma.tools.extension_copy import refresh_extension_copy
 from mnemostroma.core.proc_match import is_daemon_cmdline, iter_daemon_processes, runs_module, uses_our_home
 
 logger = logging.getLogger("mnemostroma")
@@ -217,6 +218,18 @@ def _wait_for_other_daemon(timeout: float = 20.0) -> int | None:
 # Daemon logic (refactored to core/)
 # ---------------------------------------------------------------------------
 
+def _refresh_loaded_extension() -> None:
+    """After an upgrade the browser would go on loading the files of the old release."""
+    ext_dst = _MNEMO_DIR / "extension"
+    if not ext_dst.is_dir() or not (EXT_SRC / "manifest.json").is_file():
+        return
+    try:
+        if changed := refresh_extension_copy(EXT_SRC, ext_dst):
+            logger.info("browser extension updated (%d files); reload it in the browser", changed)
+    except OSError as e:
+        logger.warning("browser extension not updated: %s", e)
+
+
 async def _run_daemon(
     config_path: str = "config.json",
     db_path: str = "mnemostroma.db",
@@ -240,6 +253,7 @@ async def _run_daemon(
         _READY_FILE.unlink(missing_ok=True)
         (_MNEMO_DIR / "daemon.sock").unlink(missing_ok=True)
         _write_pid()
+        _refresh_loaded_extension()
         # bootstrap() stops the conductor itself before it returns or is cancelled.
         await bootstrap(config_path, db_path, model_dir)
 
@@ -578,9 +592,9 @@ def _cmd_setup() -> None:
     # Copy browser extension from package_data if available
     ext_dst = _MNEMO_DIR / "extension"
 
-    if EXT_SRC.exists() and EXT_SRC.is_dir() and any(EXT_SRC.iterdir()) and not ext_dst.exists():
+    if EXT_SRC.exists() and EXT_SRC.is_dir() and any(EXT_SRC.iterdir()):
         try:
-            shutil.copytree(EXT_SRC, ext_dst, dirs_exist_ok=True)
+            refresh_extension_copy(EXT_SRC, ext_dst)
             print("\n  🧩 Browser extension ready:")
             print("     Chrome/Edge → Extensions → Load unpacked →")
             print(f"     {ext_dst}\n")
@@ -597,16 +611,16 @@ def _cmd_setup() -> None:
 
 def _cmd_install_extension() -> None:
     """Extract browser extension to ~/.mnemostroma/extension/"""
-    import shutil
     ext_dst = _MNEMO_DIR / "extension"
     
     if not EXT_SRC.exists() or not EXT_SRC.is_dir() or not any(EXT_SRC.iterdir()):
         print("✗ Extension source not found in package. Re-install with pip.")
         raise SystemExit(1)
         
-    shutil.copytree(EXT_SRC, ext_dst, dirs_exist_ok=True)
+    refresh_extension_copy(EXT_SRC, ext_dst)
     print(f"✓ Extension installed: {ext_dst}")
     print(f"→ Chrome: Extensions → Developer mode → Load unpacked → {ext_dst}")
+    print("→ Already loaded? Press Reload on its card in chrome://extensions")
 
 from mnemostroma.version import __version__
 

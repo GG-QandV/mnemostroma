@@ -17,8 +17,12 @@ export function captureKey(payload) {
  * @param {{get: Function, set: Function}} deps.storage  chrome.storage.local
  * @param {(payload: Object) => Promise<'ok'|'rejected'|'server_error'|'offline'>} deps.send
  * @param {(item: Object) => Promise<void>} [deps.onDelivered]
+ * @param {(item: Object) => Promise<boolean>} [deps.canSend] false keeps the item in the queue
  */
-export function createCaptureQueue({ storage, send, onDelivered = async () => {}, maxItems, maxBytes }) {
+export function createCaptureQueue({
+  storage, send, onDelivered = async () => {}, canSend = async () => true, maxItems, maxBytes,
+}) {
+  const rejected = new Set(); // for the reply to the page; the total is kept in storage
   let lock = Promise.resolve();
   let flushing = Promise.resolve(true);
 
@@ -64,6 +68,7 @@ export function createCaptureQueue({ storage, send, onDelivered = async () => {}
         update[DELIVERED_KEY] = [...(stored[DELIVERED_KEY] ?? []), key].slice(-DELIVERED_MEMORY);
       } else if (result === 'rejected') {
         update[REJECTED_KEY] = (stored[REJECTED_KEY] ?? 0) + 1;
+        rejected.add(key);
       } else if (item) {
         items.push(item); // a payload the daemon keeps failing on must not block the rest
       }
@@ -71,9 +76,16 @@ export function createCaptureQueue({ storage, send, onDelivered = async () => {}
     });
   }
 
+  async function firstAllowed() {
+    for (const item of (await storage.get(QUEUE_KEY))[QUEUE_KEY] ?? []) {
+      if (await canSend(item)) return item;
+    }
+    return null;
+  }
+
   async function drain() {
     for (;;) {
-      const head = await locked(async () => (await storage.get(QUEUE_KEY))[QUEUE_KEY]?.[0]);
+      const head = await locked(firstAllowed);
       if (!head) return true;
       const result = await send(head.payload);
       if (result === 'offline') return false;
@@ -83,11 +95,17 @@ export function createCaptureQueue({ storage, send, onDelivered = async () => {}
     }
   }
 
-  /** Sends what is queued, one flush at a time. false = the daemon did not take it all. */
+  /** Sends what may be sent, one flush at a time. false = the daemon did not take it all. */
   function flush() {
     flushing = flushing.then(drain, drain);
     return flushing;
   }
 
-  return { enqueue, flush, isDelivered };
+  const isRejected = (payload) => rejected.has(captureKey(payload));
+
+  function clear() {
+    return locked(() => storage.set({ [QUEUE_KEY]: [] }));
+  }
+
+  return { enqueue, flush, isDelivered, isRejected, clear };
 }

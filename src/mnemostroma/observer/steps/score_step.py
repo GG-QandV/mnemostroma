@@ -17,6 +17,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger("mnemostroma.observer.steps.score")
 
 
+_OLDEST_CAPTURE_SEC = 90 * 86400
+
+
+def _capture_time(observed_at: float | None) -> int:
+    """When the text was captured; an impossible time (wrong clock) means now."""
+    now = time.time()
+    if observed_at is None or not now - _OLDEST_CAPTURE_SEC <= observed_at <= now:
+        return int(now)
+    return int(observed_at)
+
+
 class ScoreStep:
     """Step 5: Calculate session score (Profile A: Write)."""
 
@@ -30,7 +41,7 @@ class ScoreStep:
         if pctx.event.intent_vector is not None and embedding_f32 is not None:
             relevance = float(np.dot(embedding_f32, pctx.event.intent_vector))
             
-        created_at = int(time.time())
+        created_at = _capture_time(pctx.event.observed_at)
         pctx.metadata["created_at"] = created_at
         
         # Mapping float importance to string if not already set

@@ -34,10 +34,11 @@ if "mnemostroma.tools.tray_pyqt" not in sys.modules:
 
     sys.modules["PyQt6"] = MagicMock()
     sys.modules["PyQt6.QtWidgets"] = SimpleNamespace(
-        QApplication=_Dummy, QSystemTrayIcon=_TrayIcon, QMenu=_Dummy)
+        QApplication=_Dummy, QSystemTrayIcon=_TrayIcon, QMenu=_Dummy, QMessageBox=MagicMock())
     sys.modules["PyQt6.QtGui"] = SimpleNamespace(
         QIcon=_Dummy, QPixmap=_Dummy, QPainter=_Dummy, QColor=_Dummy)
-    sys.modules["PyQt6.QtCore"] = SimpleNamespace(QTimer=_Dummy, QSize=_Dummy)
+    sys.modules["PyQt6.QtCore"] = SimpleNamespace(
+        QTimer=_Dummy, QSize=_Dummy, pyqtSignal=lambda *a: MagicMock())
 
 from mnemostroma.tools.tray_pyqt import DaemonTrayApp
 from mnemostroma.tools import tray_pyqt as tray
@@ -194,14 +195,24 @@ async def test_serveo_adapter_pid_recorded_then_removed(manager_home, monkeypatc
     async def fake_spawn(url, log_file):
         return FakeAdapter()
 
-    async def fake_supervise(url, log_file, stop_event, proc):
+    async def fake_supervise(url, log_file, stop_event, proc, **_):
+        await asyncio.sleep(0)
         seen["pid_file"] = manager_home.state_pid.read_text().strip()
         return proc
 
+    async def fake_ping(tunnel_mgr, stop_event):
+        seen["ping"] = "running"
+        try:
+            await stop_event.wait()
+        finally:
+            seen["ping"] = "ended"
+
     monkeypatch.setattr(manager, "_spawn_adapter_proc", fake_spawn)
     monkeypatch.setattr(manager, "_supervise_adapter", fake_supervise)
+    monkeypatch.setattr(manager, "_keep_serveo_alive", fake_ping)
     try:
         await manager.run(provider="serveo")
+        assert seen["ping"] == "ended"
         assert seen["pid_file"] == str(sleeper.pid)
         assert not manager_home.state_pid.exists()
         assert _wait_until(lambda: sleeper.poll() is not None)
@@ -467,72 +478,80 @@ def sync_threads(monkeypatch):
 
 def _tray_app():
     app = MagicMock()
-    app.tray_icon = MagicMock()
+    app._confirm = lambda question: True
+    app._in_background = lambda *a: DaemonTrayApp._in_background(app, *a)
     return app
 
 
-def test_tray_restart_runs_cli_restart_and_kills_nothing(sync_threads, monkeypatch):
-    order = []
-    monkeypatch.setattr(tray, "_run_headless", lambda cmd: order.append(cmd))
-    monkeypatch.setattr(tray, "force_kill_tunnel", MagicMock(side_effect=AssertionError))
-    monkeypatch.setattr(tray, "kill_orphan_tunnel_processes",
-                        MagicMock(side_effect=AssertionError))
-    DaemonTrayApp._on_tunnel_restart(_tray_app())
-    assert order == [["mnemo", "tunnel", "restart"]]
-
-
-def test_tray_start_kills_nothing(sync_threads, monkeypatch):
-    order = []
-    monkeypatch.setattr(tray, "_run_headless", lambda cmd: order.append(cmd))
-    monkeypatch.setattr(tray, "_wait_for_adapter", lambda port: True)
-    monkeypatch.setattr(tray, "force_kill_tunnel", MagicMock(side_effect=AssertionError))
-    monkeypatch.setattr(tray, "kill_orphan_tunnel_processes",
-                        MagicMock(side_effect=AssertionError))
-    DaemonTrayApp._on_tunnel_start(_tray_app())
-    assert order == [["mnemo", "tunnel", "start", "--background"]]
-
-
-def _force_kill_setup(monkeypatch, order, returncode, orphans):
+def _cli(monkeypatch, order, returncode=0):
     monkeypatch.setattr(
         "mnemostroma.integration.tunnel.resolve.resolve_mnemostroma_executable",
         lambda: ["mnemo"])
     monkeypatch.setattr(tray.subprocess, "run", lambda cmd, **kw: (
-        order.append(("stop", cmd)), SimpleNamespace(returncode=returncode))[1])
-    monkeypatch.setattr(tray, "force_kill_tunnel",
-                        lambda: order.append(("force_kill",)))
-    monkeypatch.setattr(tray, "kill_orphan_tunnel_processes",
-                        lambda: order.append(("orphans",)) or orphans)
+        order.append(cmd), SimpleNamespace(returncode=returncode))[1])
 
 
-@pytest.mark.parametrize("returncode,expected,fragment", [
-    (0, "Tunnel stopped.", "Killed 1 leftover"),
-    (1, "may still be running", "Killed 1 leftover")])
-def test_tray_force_kill_runs_stop_first_and_reports(
-        sync_threads, monkeypatch, returncode, expected, fragment):
+def _no_kills(monkeypatch):
+    for name in ("force_kill_tunnel", "kill_orphan_tunnel_processes"):
+        monkeypatch.setattr(tray, name, MagicMock(side_effect=AssertionError))
+
+
+@pytest.mark.parametrize("returncode,ok", [(0, True), (1, False)])
+@pytest.mark.parametrize("action,args", [
+    ("restart", ["restart"]), ("stop", ["stop"]), ("start", ["start", "--background"])])
+def test_tray_runs_the_cli_and_tells_the_result(sync_threads, monkeypatch, action, args, returncode, ok):
     order = []
-    _force_kill_setup(monkeypatch, order, returncode, [111])
+    _cli(monkeypatch, order, returncode)
+    _no_kills(monkeypatch)
+    monkeypatch.setattr(tray, "_wait_for_adapter", lambda port: True)
+    app = _tray_app()
+    getattr(DaemonTrayApp, f"_on_tunnel_{action}")(app)
+    assert order == [["mnemo", "tunnel", *args]]
+    assert app.message.emit.call_args[0][2] is ok
+
+
+def test_tray_start_without_an_adapter_is_a_failure(sync_threads, monkeypatch):
+    _cli(monkeypatch, [])
+    monkeypatch.setattr(tray, "_wait_for_adapter", lambda port: False)
+    app = _tray_app()
+    DaemonTrayApp._on_tunnel_start(app)
+    title, text, ok = app.message.emit.call_args[0]
+    assert "did not start" in text and ok is False
+
+
+@pytest.mark.parametrize("returncode,expected", [(0, "is stopped"), (1, "may still be running")])
+def test_tray_force_kill_runs_stop_first_and_reports(sync_threads, monkeypatch, returncode, expected):
+    order = []
+    _cli(monkeypatch, order, returncode)
+    monkeypatch.setattr(tray, "force_kill_tunnel", lambda: order.append("force_kill"))
+    monkeypatch.setattr(tray, "kill_orphan_tunnel_processes", lambda: order.append("orphans") or [111])
     app = _tray_app()
     DaemonTrayApp._on_tunnel_force_kill(app)
-    assert [step[0] for step in order] == ["stop", "force_kill", "orphans"]
-    assert order[0][1] == ["mnemo", "tunnel", "stop"]
-    message = app.tray_icon.showMessage.call_args[0][1]
-    assert expected in message and fragment in message
+    assert order == [["mnemo", "tunnel", "stop"], "force_kill", "orphans"]
+    assert expected in app.message.emit.call_args[0][1]
 
 
 def test_tray_force_kill_stop_exception_is_honest(sync_threads, monkeypatch):
     order = []
-    monkeypatch.setattr(
-        "mnemostroma.integration.tunnel.resolve.resolve_mnemostroma_executable",
-        lambda: ["mnemo"])
-
-    def boom(*a, **kw):
-        raise OSError("gone")
-
-    monkeypatch.setattr(tray.subprocess, "run", boom)
+    _cli(monkeypatch, order)
+    monkeypatch.setattr(tray.subprocess, "run", MagicMock(side_effect=OSError("gone")))
     monkeypatch.setattr(tray, "force_kill_tunnel", lambda: order.append("force"))
     monkeypatch.setattr(tray, "kill_orphan_tunnel_processes", lambda: [])
     app = _tray_app()
     DaemonTrayApp._on_tunnel_force_kill(app)
     assert order == ["force"]
-    message = app.tray_icon.showMessage.call_args[0][1]
-    assert "may still be running" in message and "Tunnel stopped." not in message
+    assert "may still be running" in app.message.emit.call_args[0][1]
+
+
+@pytest.mark.parametrize("action", ["_on_tunnel_force_kill", "_restart_daemon", "_clean_zombies"])
+def test_tray_does_nothing_dangerous_without_a_yes(sync_threads, monkeypatch, action):
+    order = []
+    _cli(monkeypatch, order)
+    _no_kills(monkeypatch)
+    for name in ("restart_daemon_services", "run_emergency_cleanup"):
+        monkeypatch.setattr(f"mnemostroma.tools.cleanup.{name}", MagicMock(side_effect=AssertionError))
+    app = _tray_app()
+    app._confirm = lambda question: False
+    getattr(DaemonTrayApp, action)(app)
+    assert order == []
+    app.message.emit.assert_not_called()

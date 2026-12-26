@@ -1,3 +1,6 @@
+> **Архив, май 2026.** Для подключения не использовать. Действующая инструкция:
+> [TRAY_PROVIDER_CONNECT_GUIDE.md](integration/connectors/TRAY_PROVIDER_CONNECT_GUIDE.md).
+
 # Спецификация интеграции Perplexity и Model Context Protocol (MCP)
 
 Данная спецификация составлена на основе официальной документации Perplexity по подключению кастомных коннекторов (Help Center) и официального репозитория Perplexity MCP Server на GitHub. Документ служит единым источником правды для настройки сетевого взаимодействия, протоколов авторизации и транспортного уровня при интеграции Mnemostroma и Perplexity.

@@ -10,66 +10,66 @@ import { SELECTORS_REMOTE_URL, SELECTORS_CACHE_TTL_MS } from './constants.js';
  * @property {string} regenerateButton
  */
 
-const HARDCODED_SELECTORS = {
+export const HARDCODED_SELECTORS = {
   'claude.ai': {
     responseContainer: '.font-claude-response',
-    stopButton:        '[aria-label="Stop Response"]',
+    stopButton:        '[aria-label="Stop Response" i]',
     userMessage:       '[data-testid="user-message"]',
-    regenerateButton:  '[aria-label="Retry"]',
+    regenerateButton:  '[aria-label="Retry" i]',
   },
   'chatgpt.com': {
     responseContainer: '[data-message-author-role="assistant"]',
-    stopButton:        '[aria-label="Stop streaming"], [data-testid="stop-button"]',
+    stopButton:        '[aria-label="Stop" i], [aria-label="Stop streaming" i], [data-testid="stop-button"]',
     userMessage:       '[data-message-author-role="user"]',
-    regenerateButton:  '[aria-label="Regenerate"]',
+    regenerateButton:  '[aria-label="Regenerate" i]',
   },
   'chat.openai.com': {
     responseContainer: '[data-message-author-role="assistant"]',
-    stopButton:        '[aria-label="Stop streaming"], [data-testid="stop-button"]',
+    stopButton:        '[aria-label="Stop" i], [aria-label="Stop streaming" i], [data-testid="stop-button"]',
     userMessage:       '[data-message-author-role="user"]',
-    regenerateButton:  '[aria-label="Regenerate"]',
+    regenerateButton:  '[aria-label="Regenerate" i]',
   },
   'perplexity.ai': {
-    responseContainer: '.prose',
-    stopButton:        '[data-status="streaming"], [aria-label*="Stop"], [aria-label*="Зупинити"], [aria-label*="Остановить"], [aria-label*="Detener"], [aria-label*="Stop generating"]',
+    responseContainer: '.prose:not(.max-w-none)', // max-w-none: documents and side panels
+    stopButton:        '[data-status="streaming"], [aria-label*="Stop" i], [aria-label*="Зупинити" i], [aria-label*="Остановить" i], [aria-label*="Detener" i], [aria-label*="Stop generating" i]',
     userMessage:       '[contenteditable="true"]',
-    regenerateButton:  '[aria-label="Rewrite"]',
+    regenerateButton:  '[aria-label="Rewrite" i]',
   },
   'www.perplexity.ai': {
-    responseContainer: '.prose',
-    stopButton:        '[data-status="streaming"], [aria-label*="Stop"], [aria-label*="Зупинити"], [aria-label*="Остановить"], [aria-label*="Detener"], [aria-label*="Stop generating"]',
+    responseContainer: '.prose:not(.max-w-none)', // max-w-none: documents and side panels
+    stopButton:        '[data-status="streaming"], [aria-label*="Stop" i], [aria-label*="Зупинити" i], [aria-label*="Остановить" i], [aria-label*="Detener" i], [aria-label*="Stop generating" i]',
     userMessage:       '[contenteditable="true"]',
-    regenerateButton:  '[aria-label="Rewrite"]',
+    regenerateButton:  '[aria-label="Rewrite" i]',
   },
   'gemini.google.com': {
     responseContainer: 'message-content, .model-response-text',
-    stopButton:        '.loading-content-spinner-container, .mat-mdc-progress-spinner, button[aria-label*="Stop generating"], button[aria-label*="Stop response"], button[aria-label*="Зупинити генерацію"], button[aria-label*="Остановить генерацию"], .stop-button',
-    userMessage:       '.query-text, .user-query',
-    regenerateButton:  '[aria-label="Regenerate draft"], [aria-label="Повторить"]',
+    stopButton:        '.loading-content-spinner-container, .mat-mdc-progress-spinner, button[aria-label*="Stop generating" i], button[aria-label*="Stop response" i], button[aria-label*="Зупинити генерацію" i], button[aria-label*="Остановить генерацию" i], .stop-button',
+    userMessage:       'user-query, .user-query',
+    regenerateButton:  '[aria-label="Regenerate draft" i], [aria-label="Повторить" i]',
   },
   'deepseek.com': {
     responseContainer: '.ds-markdown',
     stopButton:        '.stop-button',
     userMessage:       '.fbb737a4',
-    regenerateButton:  '[aria-label="Regenerate"]',
+    regenerateButton:  '[aria-label="Regenerate" i]',
   },
   'chat.deepseek.com': {
     responseContainer: '.ds-markdown',
     stopButton:        '.stop-button',
     userMessage:       '.fbb737a4',
-    regenerateButton:  '[aria-label="Regenerate"]',
+    regenerateButton:  '[aria-label="Regenerate" i]',
   },
   'grok.com': {
-    responseContainer: '.message-bubble',
-    stopButton:        '[aria-label="Stop streaming"]',
-    userMessage:       '.user-message',
-    regenerateButton:  '[aria-label="Regenerate"]',
+    responseContainer: '[data-testid="assistant-message"]',
+    stopButton:        '[aria-label="Stop" i]',
+    userMessage:       '[data-testid="user-message"]',
+    regenerateButton:  '[aria-label="Regenerate" i]',
   },
   'x.com': {
-    responseContainer: '.message-bubble',
-    stopButton:        '[aria-label="Stop streaming"]',
-    userMessage:       '.user-message',
-    regenerateButton:  '[aria-label="Regenerate"]',
+    responseContainer: '[data-testid="assistant-message"]',
+    stopButton:        '[aria-label="Stop" i]',
+    userMessage:       '[data-testid="user-message"]',
+    regenerateButton:  '[aria-label="Regenerate" i]',
   },
 };
 

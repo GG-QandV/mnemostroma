@@ -83,7 +83,7 @@ class TestLoadRouteConfig:
     def test_default_routes_has_all_keys(self):
         from mnemostroma.integration.mcp_oauth_adapter import DEFAULT_ROUTES
         expected = {"/mcp", "/sse", "/messages/", "/mcp/chatgpt",
-                    "/mcp/grok", "/context-manager", "/context-manager/{rest:path}"}
+                    "/mcp/grok", "/mcp/claude", "/mcp/gemini", "/context-manager", "/context-manager/{rest:path}"}
         assert set(DEFAULT_ROUTES) == expected
 
     def test_default_routes_auth_is_list(self):
@@ -346,9 +346,12 @@ class TestMcpConfigHandler:
         data = r.json()
         assert data["serveo_url"] == "https://test.serveo.net"
 
-    def test_mcp_config_serveo_url_none_when_missing(self, client):
-        r = client.get("/mcp-config")
-        assert r.json()["serveo_url"] is None
+    @pytest.mark.parametrize("url", [None, "https://named.example"])
+    def test_mcp_config_falls_back_to_the_running_tunnel(self, client, monkeypatch, url):
+        monkeypatch.setattr("mnemostroma.integration.mcp_oauth_adapter.get_tunnel_url", lambda: url)
+        data = client.get("/mcp-config").json()
+        assert data["serveo_url"] == url
+        assert data["routes"]["/mcp"]["fullurl"] == (url and f"{url}/mcp")
 
     def test_mcp_config_route_url_constructed(self, client, tmp_path, monkeypatch):
         monkeypatch.setattr("mnemostroma.integration.mcp_oauth_adapter._MNEMO_DIR", tmp_path)

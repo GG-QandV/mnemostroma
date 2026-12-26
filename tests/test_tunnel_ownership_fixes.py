@@ -14,6 +14,7 @@ from pathlib import Path
 import psutil
 import pytest
 
+import mnemostroma.integration.mcp_oauth_adapter  # noqa: F401  # must load before a test replaces Popen
 from mnemostroma.cli import commands
 from mnemostroma.integration.tunnel import manager, state, token
 from mnemostroma.integration.tunnel.providers import cloudflare, serveo

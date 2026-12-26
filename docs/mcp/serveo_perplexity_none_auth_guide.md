@@ -1,3 +1,6 @@
+> **Архив, май 2026.** Для подключения не использовать. Вход без проверки (`none`) больше не используется: он открывал память всем, кто знает адрес. Действующая инструкция:
+> [TRAY_PROVIDER_CONNECT_GUIDE.md](../integration/connectors/TRAY_PROVIDER_CONNECT_GUIDE.md).
+
 # Serveo tunnel + Perplexity "none" auth — технический анализ
 
 ## 1. Serveo: полная документация по параметрам туннеля

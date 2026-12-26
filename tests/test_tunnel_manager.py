@@ -119,19 +119,19 @@ async def test_shutdown_stops_tunnel_and_adapter():
     mock_proc.terminate.assert_called_once()
 
 
-def test_print_connection_guide_contains_url(capsys):
-    # 7. test_print_connection_guide_contains_url -> _print_connection_guide выводит url и все 4 фазы
+def test_print_connection_guide_shows_the_real_addresses(capsys, monkeypatch, tmp_path):
+    monkeypatch.setattr("mnemostroma.integration.mcp_oauth_adapter._MNEMO_DIR", tmp_path)
     url = "https://my-test-tunnel.trycloudflare.com"
-    token_val = "test-token-12345"
+    manager._print_connection_guide(url, "test-token-12345")
+    out = capsys.readouterr().out
+    for path in ("/mcp", "/mcp/claude", "/mcp/chatgpt", "/mcp/gemini", "/mcp/grok"):
+        assert f"{url}{path}\n" in out
+    assert "/sse" not in out and "None" not in out
+    assert "test-token-12345" not in out
 
-    manager._print_connection_guide(url, token_val)
-    captured = capsys.readouterr()
-
-    assert url in captured.out
-    assert "[Phase 0] Perplexity" in captured.out
-    assert "[Phase 1] Claude.ai" in captured.out
-    assert "[Phase 2] ChatGPT" in captured.out
-    assert "[Phase 3] Grok" in captured.out
+    (tmp_path / "routes.json").write_text("{broken")
+    manager._print_connection_guide(url, "t")
+    assert f"{url}/mcp/claude" in capsys.readouterr().out
 
 
 def test_tunnel_stop_cleans_flat_file(monkeypatch, tmp_path):

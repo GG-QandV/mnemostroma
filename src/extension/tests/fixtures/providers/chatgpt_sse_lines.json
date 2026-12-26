@@ -1,5 +1,14 @@
 [
-  "{\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}",
-  "{\"choices\":[{\"delta\":{\"content\":\" there\"}}]}",
+  "\"v1\"",
+  "{\"p\": \"\", \"o\": \"add\", \"v\": {\"message\": {\"author\": {\"role\": \"user\"}, \"content\": {\"content_type\": \"text\", \"parts\": [\"my question\"]}}}, \"c\": 0}",
+  "{\"v\": {\"message\": {\"author\": {\"role\": \"assistant\"}, \"channel\": \"analysis\", \"content\": {\"content_type\": \"text\", \"parts\": [\"thinking\"]}}}, \"c\": 1}",
+  "{\"p\": \"/message/content/parts/0\", \"o\": \"append\", \"v\": \" more thinking\"}",
+  "{\"p\": \"\", \"o\": \"add\", \"v\": {\"message\": {\"author\": {\"role\": \"assistant\"}, \"channel\": \"final\", \"recipient\": \"all\", \"content\": {\"content_type\": \"text\", \"parts\": [\"\"]}}}, \"c\": 2}",
+  "{\"type\": \"message_marker\", \"marker\": \"user_visible_token\"}",
+  "{\"p\": \"/message/content/parts/0\", \"o\": \"append\", \"v\": \"Hi\"}",
+  "{\"v\": \" there\"}",
+  "{\"p\": \"/message/metadata\", \"o\": \"append\", \"v\": {\"x\": \"not text\"}}",
+  "{\"p\": \"\", \"o\": \"patch\", \"v\": [{\"p\": \"/message/content/parts/0\", \"o\": \"append\", \"v\": \", friend\"}, {\"p\": \"/message/status\", \"o\": \"replace\", \"v\": \"finished_successfully\"}]}",
+  "{\"type\": \"message_stream_complete\"}",
   "[DONE]"
 ]

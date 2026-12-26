@@ -66,7 +66,7 @@ describe('popup.js unit tests', () => {
     expect(versionEl.textContent).toBe('v1.2.3');
     expect(footerVerEl.textContent).toBe('1.2.3');
     expect(docsLinkEl.href).toContain('github.com');
-    expect(mcpLinkEl.href).toContain('SETUP-MCP.md');
+    expect(mcpLinkEl.href).toContain('github.com/GG-QandV/mnemostroma');
   });
 
   it('корректно отображает статус "Daemon connected" при активном демоне и MCP', async () => {

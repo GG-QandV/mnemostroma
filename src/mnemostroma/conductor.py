@@ -44,6 +44,8 @@ from .memory.hnsw import init_content_index, init_session_index
 from .storage.content_manager import ContentManager
 from .storage.log_writer import LogWriter
 from .storage.persistence import PersistenceLayer
+from .core.recent_problems import install as install_recent_problems
+from .core.recent_problems import recent_problems
 from .core.redact import mask_secrets
 from .core.tasks import spawn
 from .storage.sqlite import DatabaseManager, check_anchor_schema, init_db
@@ -60,6 +62,7 @@ class Conductor:
         self.ctx: SystemContext | None = None
         self.proxy: ConductorProxy | None = None
         self._last_observe_at: float = 0.0
+        self._last_activity: float = 0.0  # monotonic
         self._dreamer_task: asyncio.Task | None = None
         self._gateway_server: Any | None = None
         self._sse_task: asyncio.Task | None = None
@@ -93,6 +96,7 @@ class Conductor:
         Returns:
             SystemContext: Fully initialized global context.
         """
+        install_recent_problems()
         logger.info("Starting Mnemostroma Conductor...")
         self._start_heartbeat_thread()
         
@@ -521,6 +525,7 @@ class Conductor:
     async def observe(
         self, session_id: str, text: str,
         role: str | None = None, project_id: str | None = None,
+        observed_at: float | None = None,
     ) -> asyncio.Task:
         """Pass an agent output transcript to the active Observer pipeline."""
         if not self.ctx:
@@ -534,7 +539,7 @@ class Conductor:
             observer_pipeline(
                 text, session_id, self.ctx,
                 intent_vector=self.ctx.current_intent_vector,
-                role=role, project_id=project_id,
+                role=role, project_id=project_id, observed_at=observed_at,
             )
         )
         task.add_done_callback(self._handle_task_exception)
@@ -637,6 +642,13 @@ class Conductor:
             raise RuntimeError("Conductor not started")
         validate_tool_args(name, args)
 
+        if name == "daemon_status":  # internal: the tray
+            errors, warnings = recent_problems.count()
+            idle = _time.monotonic() - self._last_activity if self._last_activity else None
+            return {"idle_sec": idle, "errors": errors, "warnings": warnings}
+        if name != "ctx_active":  # the health probes use it
+            self._last_activity = _time.monotonic()
+
         # READ
         if name == "ctx_help":
             help_text = (
@@ -727,6 +739,7 @@ class Conductor:
             await self.observe(
                 args["session_id"], args["text"],
                 role=args.get("role"), project_id=args.get("project_id"),
+                observed_at=args.get("observed_at"),
             )
             return {"ok": True}
         if name == "observe_raw":

@@ -5,7 +5,6 @@
 import {
   SUPPORTED_SITES,
   HOSTNAME_SHORT,
-  STREAM_END_SETTLE_MS,
   SESSION_IDLE_TIMEOUT_MS,
   CAPTURE_SOURCE_DOM,
   CAPTURE_SOURCE_TRANSPORT,
@@ -17,15 +16,17 @@ import {
   IS_MCP_TUNNELING_ENABLED,
 } from '../shared/constants.js';
 import { generateSessionId, generateExchangeId, generateRegenerateId } from '../shared/session.js';
-import { extractArtifacts } from '../shared/artifacts.js';
 import { getSelectors, checkSelector } from '../shared/selectors.js';
-import { discoverSelector, updateSelectorsTable } from '../shared/discovery.js';
-import { createTransportCapture, installFetchHook } from './transport_capture.js';
+import { discoverSelector, rememberedSelector } from '../shared/discovery.js';
+import { createTransportCapture, installNetworkHook } from './transport_capture.js';
 import { shouldEnableDomObserver } from '../shared/capture_mode.js';
 import { getProviderParser } from './providers/index.js';
-import { createArbiter, watchStableText } from '../shared/arbiter.js';
+import { createArbiter } from '../shared/arbiter.js';
+import { createAnswerWatcher } from '../shared/answer_watcher.js';
+import { listenForSubmit } from '../shared/submit_listener.js';
 import { deliver } from '../shared/deliver.js';
 import { formatExchange } from '../shared/payload.js';
+import { CHAT_ID_KEY as GEMINI_CHAT_ID_KEY } from './adapters/gemini.js';
 
 // ─── Глобальное состояние ───────────────────────────────────────────────────
 
@@ -42,17 +43,22 @@ let containerEl        = null;
 let responseSelector   = null;
 let pendingUserMessage = null;
 let _idleTimer         = null;
-let _observer          = null;   // ссылка на активный MutationObserver (патч #5)
-let _streamActive      = false;  // флаг активного стрима (патч #1)
 let _initialized       = false;
 let _navEpoch          = 0;
 let _transportCore     = null;
 let _captureMode       = DEFAULT_CAPTURE_MODE;
-let _uninstallFetchHook = null;
+let _uninstallNetworkHook = null;
 let _regenerateAt       = 0;
-let _cancelWatch        = null;
+let _watcher            = null;   // finds finished answers on the page
+let _chatHasId          = false;  // the address names the chat, i.e. it is not a brand-new one
+let _lastCommitAt       = 0;
+let _expectTimer        = null;
 
-const REGENERATE_TTL_MS = 120_000;
+const REGENERATE_TTL_MS = 600_000;
+// A question without any capture after this long means the page layout is not understood
+const CAPTURE_DEADLINE_MS = 180_000;
+const CAPTURE_RECHECK_MS  = 60_000;
+const CAPTURE_GIVE_UP_MS  = 1_800_000;
 
 // Every capture, from any source, goes through this arbiter
 const _arbiter = createArbiter({
@@ -101,7 +107,7 @@ function _resetIdleTimer() {
 
 // ─── Сборка payload ─────────────────────────────────────────────────────────
 
-function _buildPayload({ userText, llmText, responseEl, isRegenerate }) {
+function _buildPayload({ source, userText, llmText, isRegenerate }) {
   const exchangeId = isRegenerate
     ? generateRegenerateId(sessionId, exchangeCounter, retryCounter)
     : generateExchangeId(sessionId, exchangeCounter);
@@ -117,31 +123,8 @@ function _buildPayload({ userText, llmText, responseEl, isRegenerate }) {
       text:        formatExchange(userText, llmText),
       timestamp:   new Date().toISOString(),
       isRegenerate,
-      capture_source: CAPTURE_SOURCE_DOM,
+      capture_source: source === 'transport' ? CAPTURE_SOURCE_TRANSPORT : CAPTURE_SOURCE_DOM,
       capture_meta: { provider: shortName },
-      artifacts:   responseEl ? extractArtifacts(responseEl) : [],
-    },
-  };
-}
-
-function _buildTransportPayload({ userText, llmText, isRegenerate }) {
-  const exchangeId = isRegenerate
-    ? generateRegenerateId(sessionId, exchangeCounter, retryCounter)
-    : generateExchangeId(sessionId, exchangeCounter);
-  return {
-    type: 'COLLECT',
-    hostname,
-    payload: {
-      session_id: sessionId,
-      chatId,
-      exchangeId,
-      url: window.location.href,
-      text: formatExchange(userText, llmText),
-      timestamp: new Date().toISOString(),
-      isRegenerate,
-      capture_source: CAPTURE_SOURCE_TRANSPORT,
-      capture_meta: { provider: shortName },
-      artifacts: [],
     },
   };
 }
@@ -178,7 +161,7 @@ function _initTransportCore() {
   _transportCore.setNavEpoch(_navEpoch);
 
   if (parser) {
-    _uninstallFetchHook = installFetchHook({
+    _uninstallNetworkHook = installNetworkHook({
       parser,
       core: _transportCore,
       getNavEpoch: () => _navEpoch,
@@ -189,41 +172,24 @@ function _initTransportCore() {
 
 // ─── Инициализация сессии ───────────────────────────────────────────────────
 
-async function _initSession() {
-  let newChatId = null;
+function _currentChat() {
+  const url = window.location.href;
+  const ownId = adapter?.extractChatId?.(url) ?? null;
+  const hasId = shortName === 'gemini' ? /\/(app|gem\/[^/]+)\/[\w-]/.test(url) : ownId !== null;
+  const segments = new URL(url).pathname.split('/').filter(Boolean);
+  // Without an id: the last path segment; a bare "/" keeps the id generated for it
+  const id = ownId ?? segments.at(-1) ?? (_chatHasId ? null : chatId) ?? crypto.randomUUID();
+  return { id, hasId };
+}
 
-  if (shortName === 'gemini') {
-    // Шаг 1: DOM-атрибуты (§4.2)
-    const threadEl = document.querySelector('[data-thread-id],[data-conversation-id]');
-    newChatId = threadEl?.dataset.threadId ?? threadEl?.dataset.conversationId ?? null;
-
-    // Шаг 3: sessionStorage — заполняется fetch-перехватчиком (шаг 2)
-    if (!newChatId) {
-      newChatId = sessionStorage.getItem('mnemo-gemini-chatid');
-    }
-
-    // Шаг 4: fallback UUID → сохранить в sessionStorage
-    if (!newChatId) {
-      newChatId = crypto.randomUUID();
-      sessionStorage.setItem('mnemo-gemini-chatid', newChatId);
-    }
-  } else if (adapter?.extractChatId) {
-    newChatId = adapter.extractChatId(window.location.href);
-  }
-
-  // Общий fallback: последний сегмент пути
-  if (!newChatId) {
-    const segments = new URL(window.location.href).pathname.split('/').filter(Boolean);
-    newChatId = segments[segments.length - 1] ?? crypto.randomUUID();
-  }
-
+async function _initSession({ id: newChatId, hasId } = _currentChat()) {
+  _chatHasId = hasId;
   if (newChatId === chatId) return; // та же беседа — не сбрасываем
 
   chatId          = newChatId;
   sessionId       = generateSessionId(shortName, chatId);
   exchangeCounter = 0;
   retryCounter    = 0;
-  _streamActive   = false; // сброс флага стрима при смене сессии
   _resetIdleTimer();
 
   console.info(`[Mnemostroma] session init: ${sessionId}`);
@@ -235,13 +201,8 @@ function _readResponse(el) {
   return adapter?.extractLlmResponse?.(el) || el?.innerText || '';
 }
 
-function _latestResponse() {
-  if (!containerEl || !responseSelector) return null;
-  const all = containerEl.querySelectorAll(responseSelector);
-  return all.length ? all[all.length - 1] : null;
-}
-
-async function _commitExchange({ source, el, userText, llmText, onResult }) {
+async function _commitExchange({ source, userText, llmText, onResult }) {
+  _lastCommitAt = Date.now();
   // The idle timer clears the session; the same tab must keep capturing
   if (!sessionId) await _initSession();
 
@@ -257,9 +218,7 @@ async function _commitExchange({ source, el, userText, llmText, onResult }) {
     retryCounter = 0;
   }
 
-  const payload = source === 'transport'
-    ? _buildTransportPayload({ userText: user, llmText, isRegenerate })
-    : _buildPayload({ userText: user, llmText, responseEl: el, isRegenerate });
+  const payload = _buildPayload({ source, userText: user, llmText, isRegenerate });
   _resetIdleTimer();
 
   const taken = await deliver(payload);
@@ -267,62 +226,72 @@ async function _commitExchange({ source, el, userText, llmText, onResult }) {
   onResult?.(taken);
 }
 
-// Captures the next response once it stops changing (regenerate, Grok submit)
-function _captureWhenStable() {
-  _cancelWatch?.();
-  _cancelWatch = watchStableText({
-    readText: () => _readResponse(_latestResponse()),
-    isStreaming: () => !!(selectors?.stopButton && document.querySelector(selectors.stopButton)),
-    onStable: () => {
-      const el = _latestResponse();
-      if (el) _arbiter.dom(el, _readResponse);
-    },
+const _isVisible = (el) => {
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+};
+
+function _isStreaming() {
+  return !!selectors?.stopButton && [...document.querySelectorAll(selectors.stopButton)].some(_isVisible);
+}
+
+function _readLatest() {
+  const all = containerEl && responseSelector ? containerEl.querySelectorAll(responseSelector) : [];
+  const el = all[all.length - 1] ?? null;
+  return { el, text: el?.textContent ?? '', count: all.length };
+}
+
+/**
+ * The answer text itself is watched on every site: button labels are translated
+ * and renamed, so they only shorten the wait.
+ */
+function _createWatcher() {
+  return createAnswerWatcher({
+    read: _readLatest,
+    isStreaming: _isStreaming,
+    // Gemini hides its spinner when the text starts, not when it ends
+    ...(shortName === 'gemini' ? { quietAfterStopMs: 10_000 } : {}),
+    onAnswer: (el) => _arbiter.dom(el, _readResponse),
   });
+}
+
+// ─── Question asked ─────────────────────────────────────────────────────────
+
+function _onSubmit(text) {
+  _watcher?.submitted();
+  pendingUserMessage = text;
+  _regenerateAt = 0;
+  _expectCapture();
+}
+
+/** Notices that a question was asked and nothing was captured, and reports it. */
+function _expectCapture() {
+  const askedAt = Date.now();
+  const before = _readLatest();
+  clearTimeout(_expectTimer);
+
+  const check = () => {
+    if (_lastCommitAt >= askedAt) return;
+    const busy = (_transportCore?.activeCount() ?? 0) > 0 || _isStreaming();
+    if (busy && Date.now() - askedAt < CAPTURE_GIVE_UP_MS) {
+      _expectTimer = setTimeout(check, CAPTURE_RECHECK_MS);
+      return;
+    }
+    const isFresh = (r) => r.el && r.text.trim() && (r.text !== before.text || r.count > before.count);
+    if (!_readLatest().el) responseSelector = discoverSelector(hostname) ?? responseSelector;
+    const latest = _readLatest();
+    if (isFresh(latest)) _arbiter.dom(latest.el, _readResponse);
+    // Answers of the known kind exist, just no new one: the site did not reply
+    else if (!latest.el) _sendMessage({ type: 'SELECTOR_BROKEN', hostname });
+  };
+  _expectTimer = setTimeout(check, CAPTURE_DEADLINE_MS);
 }
 
 // ─── Regenerate ─────────────────────────────────────────────────────────────
 
 function _onRegenerateCallback() {
+  _watcher?.submitted();
   _regenerateAt = Date.now();
-  _captureWhenStable();
-}
-
-// ─── MutationObserver ───────────────────────────────────────────────────────
-
-function _observeContainer() {
-  // Патч #5: disconnect предыдущего observer перед переустановкой
-  if (_observer) {
-    _observer.disconnect();
-    _observer = null;
-  }
-
-  // Патч #2: containerEl всегда определён (fallback на body)
-  if (!containerEl || !responseSelector) return;
-
-  _observer = new MutationObserver(() => {
-    const stopBtn = selectors?.stopButton
-      ? document.querySelector(selectors.stopButton)
-      : null;
-
-    // Патч #1: отслеживаем появление и исчезновение stopButton
-    if (stopBtn && !_streamActive) {
-      _streamActive = true; // стрим начался
-      return;
-    }
-
-    if (!stopBtn && _streamActive) {
-      _streamActive = false; // стрим закончился
-
-      clearTimeout(_observeContainer._debounce);
-      _observeContainer._debounce = setTimeout(() => {
-        const responseEl = _latestResponse();
-        if (responseEl) _arbiter.dom(responseEl, _readResponse);
-      }, STREAM_END_SETTLE_MS);
-    }
-  });
-
-  _observer.observe(containerEl, { childList: true, subtree: true });
-  console.info('[Mnemostroma] MutationObserver installed on', responseSelector);
 }
 
 // ─── Gemini fetch interceptor (world: MAIN, §3.2 / §13.3) ──────────────────
@@ -341,7 +310,7 @@ function _installGeminiFetchInterceptor() {
           // Шаг 2 из §4.2: conversationId из Gemini API fetch
           const cid = data?.conversationId ?? data?.conversation?.id;
           if (cid) {
-            sessionStorage.setItem('mnemo-gemini-chatid', cid);
+            sessionStorage.setItem(GEMINI_CHAT_ID_KEY, cid);
             if (cid !== chatId) _onNavigation();
           }
         }).catch(() => {});
@@ -355,18 +324,25 @@ function _installGeminiFetchInterceptor() {
 // ─── SPA-навигация ──────────────────────────────────────────────────────────
 
 async function _onNavigation() {
-  await _initSession().catch(err =>
+  const chat = _currentChat();
+  // Sites call replaceState for their own needs; the same chat keeps its capture running
+  if (chat.id === chatId) return;
+
+  const wasNewChat = !_chatHasId;
+  _watcher?.navigated(); // before the session changes: an unfinished answer belongs to the old chat
+  await _initSession(chat).catch(err =>
     console.warn('[Mnemostroma] navigation init error:', err)
   );
 
   // Патч #7: SITE_CHANGED только при навигации, не при init()
   _sendMessage({ type: 'SITE_CHANGED', hostname });
-  _navEpoch++;
-  if (_transportCore) _transportCore.setNavEpoch(_navEpoch);
+  // A new chat gets its address while its first answer is streaming: the same conversation
+  if (!wasNewChat) {
+    _navEpoch++;
+    _transportCore?.setNavEpoch(_navEpoch);
+  }
 
-  // Патч #6: переустановить observer при смене чата
   containerEl = document.querySelector(selectors?.container ?? 'body') ?? document.body;
-  _observeContainer();
 }
 
 // ─── Точка входа ────────────────────────────────────────────────────────────
@@ -406,17 +382,11 @@ async function init() {
   // Загрузка селекторов
   selectors = await getSelectors(hostname);
 
-  // Проверка рабочего селектора / discovery
-  const selectorOk = await checkSelector(hostname, selectors?.responseContainer);
-  if (!selectorOk) {
-    const discovered = await discoverSelector(hostname);
-    if (discovered) {
-      await updateSelectorsTable(hostname, discovered);
-      selectors = await getSelectors(hostname); // перечитать с обновлённым
-    }
+  responseSelector = selectors?.responseContainer ?? null;
+  if (!await checkSelector(hostname, responseSelector)) {
+    responseSelector = rememberedSelector(hostname) ?? discoverSelector(hostname) ?? responseSelector;
   }
 
-  responseSelector = selectors?.responseContainer ?? null;
   // Патч #2: всегда fallback на body
   containerEl = document.querySelector(selectors?.container ?? 'body') ?? document.body;
 
@@ -428,23 +398,12 @@ async function init() {
     adapter.onRegenerate(_onRegenerateCallback);
   }
 
-  if (shortName === 'grok' && adapter?.initSubmitListener) {
-    adapter.initSubmitListener(() => {
-      _savePendingUserMessage();
-      _captureWhenStable();
-    });
-  } else if ((shortName === 'gemini' || shortName === 'deepseek') && adapter?.initSubmitListener) {
-    adapter.initSubmitListener((responseEl) => {
-      _savePendingUserMessage();
-      if (responseEl) _arbiter.dom(responseEl, _readResponse);
-    });
-  } else if (adapter?.initSubmitListener) {
-    adapter.initSubmitListener(_savePendingUserMessage);
-  }
+  listenForSubmit(_onSubmit);
 
-  // DOM observer (disabled only in strict transport_only mode)
+  // The page is read in every mode except strict transport_only
   if (shouldEnableDomObserver(_captureMode)) {
-    _observeContainer();
+    _watcher = _createWatcher();
+    window.addEventListener('pagehide', () => _watcher.flush());
   }
 
   // SPA-навигация: history override — строго внутри init()
@@ -463,14 +422,6 @@ async function init() {
   window.addEventListener('popstate', _onNavigation);
 
   console.info(`[Mnemostroma] init complete on ${hostname}`);
-}
-
-// ─── Вспомогательные ────────────────────────────────────────────────────────
-
-function _savePendingUserMessage() {
-  if (adapter?.extractUserMessage) {
-    pendingUserMessage = adapter.extractUserMessage();
-  }
 }
 
 init().catch(err => console.error('[Mnemostroma] init failed:', err));

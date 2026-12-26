@@ -1,7 +1,5 @@
 /** @file claude.js — Adapter for claude.ai */
 
-import { STREAM_END_SETTLE_MS } from '../../shared/constants.js';
-
 const REGENERATE_SELECTORS = [
   '[aria-label="Retry"]',
   '[aria-label="Retry message"]',
@@ -21,44 +19,6 @@ export function extractChatId(url) {
   } catch {
     return null;
   }
-}
-
-/** No-op — только grok.js перехватывает submit. */
-export function initSubmitListener(_cb) {}
-
-/**
- * Устанавливает постоянное наблюдение за концом стриминга.
- * Конец = переход: stopButton есть → stopButton исчез.
- * Observer живёт всё время страницы — работает для всех exchanges в SPA.
- * @param {string} _selector — не используется (stopButton вне responseContainer)
- * @param {() => void} cb
- */
-export function getStreamEndSignal(selector, cb) {
-  let timer = null;
-  let lastText = '';
-  let isStreaming = false;
-
-  const observer = new MutationObserver(() => {
-    const responses = document.querySelectorAll(selector || '.font-claude-response');
-    if (responses.length === 0) return;
-
-    const latestResponse = responses[responses.length - 1];
-    const currentText = latestResponse.textContent;
-
-    if (currentText !== lastText) {
-      lastText = currentText;
-      isStreaming = true;
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (isStreaming) {
-          isStreaming = false;
-          cb();
-        }
-      }, STREAM_END_SETTLE_MS);
-    }
-  });
-
-  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 }
 
 /**

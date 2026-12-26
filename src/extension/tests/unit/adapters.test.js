@@ -2,6 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { extractChatId as claudeExtractChatId, extractUserMessage as claudeExtractUserMessage, extractLlmResponse as claudeExtractLlmResponse } from '../../src/content/adapters/claude.js';
 import { extractChatId as chatgptExtractChatId, extractUserMessage as chatgptExtractUserMessage } from '../../src/content/adapters/chatgpt.js';
+import { extractChatId as grokExtractChatId } from '../../src/content/adapters/grok.js';
 import { extractChatId as perplexityExtractChatId } from '../../src/content/adapters/perplexity.js';
 import { extractChatId as deepseekExtractChatId } from '../../src/content/adapters/deepseek.js';
 import { extractChatId as geminiExtractChatId, extractLlmResponse as geminiExtractLlmResponse } from '../../src/content/adapters/gemini.js';
@@ -91,7 +92,19 @@ describe('chatgpt — extractUserMessage', () => {
 
 // ─── perplexity.js ────────────────────────────────────────────────────────────
 
+describe('grok — extractChatId', () => {
+  it.each([
+    ['https://grok.com/c/abc-1', 'abc-1'],
+    ['https://grok.com/chat/abc-1', 'abc-1'],
+    ['https://x.com/i/grok?conversation=77', '77'],
+    ['https://grok.com/', null],
+  ])('%s', (url, id) => expect(grokExtractChatId(url)).toBe(id));
+});
+
 describe('perplexity — extractChatId', () => {
+  it('extracts id from /session/{id}', () => {
+    expect(perplexityExtractChatId('https://www.perplexity.ai/session/abc')).toBe('abc');
+  });
   it('extracts id from /search/{id}', () => {
     expect(perplexityExtractChatId('https://perplexity.ai/search/myquery123')).toBe('myquery123');
   });

@@ -32,6 +32,10 @@ export async function deliver(msg, {
   for (let attempt = 0; ; attempt++) {
     const res = await sendOnce(msg, win, timeoutMs);
     if (res?.ok || res?.queued) return true;
+    if (res?.rejected) {
+      console.warn('[Mnemostroma] the daemon refused this capture');
+      return true; // sending the same text again would not help
+    }
     if (res?.dropped) return res.reason === 'disabled';
     if (attempt >= retryDelays.length) return false;
     await new Promise(r => setTimeout(r, retryDelays[attempt]));

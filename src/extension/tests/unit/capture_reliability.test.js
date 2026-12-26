@@ -4,7 +4,7 @@ import path from 'path';
 import { createCaptureQueue } from '../../src/shared/queue.js';
 import { deliver } from '../../src/shared/deliver.js';
 import { createArbiter } from '../../src/shared/arbiter.js';
-import { createTransportCapture, installFetchHook } from '../../src/content/transport_capture.js';
+import { createTransportCapture, installNetworkHook } from '../../src/content/transport_capture.js';
 import claude from '../../src/content/providers/claude.js';
 import { extractLlmResponse as deepseekResponse } from '../../src/content/adapters/deepseek.js';
 import { extractLlmResponse as chatgptResponse } from '../../src/content/adapters/chatgpt.js';
@@ -71,26 +71,34 @@ describe('offline queue', () => {
 });
 
 describe('service worker', () => {
-  let storage, listeners, daemonUp, posted;
+  let storage, listeners, daemonUp, posted, observeStatus, packaged, badge;
 
   beforeEach(async () => {
     storage = fakeStorage({ daemonAlive: false });
     listeners = {};
     daemonUp = false;
     posted = [];
+    observeStatus = 200;
+    packaged = '9.9';
+    badge = '';
     const on = name => ({ addListener: fn => { listeners[name] = fn; } });
     vi.stubGlobal('chrome', {
       storage: { local: storage, onChanged: on('changed') },
-      action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
-      runtime: { onInstalled: on('installed'), onMessage: on('message') },
+      action: { setBadgeText: ({ text }) => { badge = text; }, setBadgeBackgroundColor() {} },
+      runtime: {
+        onInstalled: on('installed'), onMessage: on('message'), getManifest: () => ({ version: '9.9' }),
+      },
       alarms: { get() {}, create() {}, onAlarm: on('alarm') },
     });
     vi.stubGlobal('AbortSignal', { timeout: () => undefined });
     vi.stubGlobal('fetch', vi.fn(async (url, options) => {
       if (url.includes('githubusercontent')) return { ok: false, status: 404, json: async () => ({}) };
       if (!daemonUp) throw new Error('refused');
-      if (url.endsWith('/observe')) posted.push(JSON.parse(options.body));
-      return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+      if (url.endsWith('/observe')) {
+        if (observeStatus !== 200) return { ok: false, status: observeStatus };
+        posted.push(JSON.parse(options.body));
+      }
+      return { ok: true, status: 200, json: async () => ({ status: 'ok', extension_version: packaged }) };
     }));
     vi.resetModules();
     await import('../../src/background/service_worker.js');
@@ -98,7 +106,7 @@ describe('service worker', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const send = msg => new Promise(resolve => listeners.message(msg, {}, resolve));
+  const send = (msg, sender = {}) => new Promise(resolve => listeners.message(msg, sender, resolve));
   const collect = () => ({
     type: 'COLLECT', hostname: 'www.perplexity.ai',
     payload: { ...item(1, 'secret chat'), capture_source: 'dom_fallback' },
@@ -119,6 +127,80 @@ describe('service worker', () => {
     await send({ type: 'COLLECT', payload: { text: 'secret chat' } });
     expect(JSON.stringify(warn.mock.calls)).not.toContain('secret chat');
     warn.mockRestore();
+  });
+
+  const page = host => ({ tab: { id: 1 }, origin: `https://${host}` });
+  const alarm = async () => { listeners.alarm({ name: 'healthCheck' }); await tick(); };
+
+  it('sends nothing while capture is off, and the rest once it is on again', async () => {
+    await send(collect());
+    daemonUp = true;
+    await storage.set({ globalEnabled: false });
+    await alarm();
+    await storage.set({ globalEnabled: true, siteEnabled: { 'www.perplexity.ai': false } });
+    await alarm();
+    expect(posted).toHaveLength(0);
+    await storage.set({ siteEnabled: {} });
+    listeners.changed({ siteEnabled: { newValue: {} } });
+    await vi.waitFor(() => expect(posted).toHaveLength(1));
+  });
+
+  it('does not let a switched-off site block the others', async () => {
+    await send(collect());
+    const other = { ...collect(), hostname: 'claude.ai' };
+    other.payload = { ...other.payload, exchangeId: 's-2' };
+    await send(other);
+    daemonUp = true;
+    await storage.set({ siteEnabled: { 'www.perplexity.ai': false } });
+    await alarm();
+    expect(posted.map(p => p.exchangeId)).toEqual(['s-2']);
+    expect(storage.data.captureQueue).toHaveLength(1);
+  });
+
+  it('says so when the daemon refuses a capture', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    daemonUp = true;
+    observeStatus = 401;
+    await storage.set({ daemonAlive: true });
+    expect(await send(collect())).toEqual({ ok: false, rejected: true });
+    expect(badge).toBe('!');
+    expect(storage.data.captureQueue).toEqual([]);
+    vi.restoreAllMocks();
+  });
+
+  it('believes the browser, not the message, about the site', async () => {
+    await storage.set({ siteEnabled: { 'claude.ai': false } });
+    expect(await send(collect(), page('claude.ai'))).toMatchObject({ dropped: true });
+    expect(await send(collect(), page('evil.example'))).toEqual({ ok: false, rejected: true });
+    expect(storage.data.captureQueue ?? []).toEqual([]);
+  });
+
+  it('clears the queue for the popup only', async () => {
+    await send(collect());
+    await send({ type: 'CLEAR_QUEUE' }, page('claude.ai'));
+    expect(storage.data.captureQueue).toHaveLength(1);
+    expect(await send({ type: 'CLEAR_QUEUE' })).toEqual({ ok: true });
+    expect(storage.data.captureQueue).toEqual([]);
+  });
+
+  it('keeps the warning about a site until a capture from it arrives', async () => {
+    daemonUp = true;
+    await alarm();
+    expect(badge).toBe('');
+    await send({ type: 'SELECTOR_BROKEN' }, page('www.perplexity.ai'));
+    await alarm();
+    expect(badge).toBe('!');
+    await send(collect(), page('www.perplexity.ai'));
+    expect(storage.data.brokenSites).toEqual({});
+    expect(badge).toBe('');
+  });
+
+  it('notices that the files on disk are newer than the running code', async () => {
+    daemonUp = true;
+    packaged = '10.0';
+    await alarm();
+    expect(storage.data.updateVersion).toBe('10.0');
+    expect(badge).toBe('!');
   });
 
   it('reports a failed selector download', async () => {
@@ -153,6 +235,14 @@ describe('page to service worker ACK', () => {
     const { win, sent } = fakeWindow([undefined, { ok: false }, { ok: false, queued: true }]);
     expect(await deliver({ type: 'COLLECT', payload: item(1) }, options(win))).toBe(true);
     expect(sent.map(m => m.payload.exchangeId)).toEqual(['s-1', 's-1', 's-1']);
+  });
+
+  it('does not resend what the daemon refused', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { win, sent } = fakeWindow([{ ok: false, rejected: true }]);
+    expect(await deliver({ type: 'COLLECT', payload: item(1) }, options(win))).toBe(true);
+    expect(sent).toHaveLength(1);
+    vi.restoreAllMocks();
   });
 
   it('reports failure when nobody answers', async () => {
@@ -216,6 +306,22 @@ describe('finalize arbiter', () => {
     core.stopAll();
   });
 
+  it('recognizes a late page copy of a captured answer, but not another answer', () => {
+    const commit = vi.fn();
+    let time = 0;
+    const arbiter = createArbiter({ commit, now: () => time });
+    const answer = '## Result\n\n**Use** the [second](https://x.example) option because it is `faster`.';
+    arbiter.transport({ assistantText: answer });
+    time = 120_000; // a throttled background tab
+    arbiter.dom(element('Result Use the second option because it is faster. Copy'), read);
+    expect(commit).toHaveBeenCalledTimes(1);
+
+    arbiter.transport({ assistantText: answer });
+    time = 240_000;
+    arbiter.dom(element('Bananas are yellow and grow in warm countries'), read);
+    expect(commit.mock.calls.at(-1)[0].source).toBe('dom');
+  });
+
   it('offers the element again when the capture was not taken', () => {
     const commit = vi.fn(x => x.onResult(false));
     const arbiter = createArbiter({ commit });
@@ -238,7 +344,7 @@ describe('fetch hook', () => {
     const metric = vi.fn();
     const core = createTransportCapture({ onFinalized: finalized });
     window.fetch = vi.fn(async () => response);
-    installFetchHook({ parser, core, onMetric: metric });
+    installNetworkHook({ parser, core, onMetric: metric });
     return { core, finalized, metric };
   }
   const sse = body => new Response(body, { headers: { 'content-type': 'text/event-stream' } });
@@ -246,7 +352,7 @@ describe('fetch hook', () => {
   it('returns the response even if the parser throws', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const response = sse(delta('a'));
-    const { metric } = hook(response, { ...claude, finalize() { throw new Error('boom'); } });
+    const { metric } = hook(response, { ...claude, parseDelta() { throw new Error('boom'); } });
     await expect(window.fetch(url, { method: 'POST' })).resolves.toBe(response);
     await tick();
     expect(metric).toHaveBeenCalledWith('parse_error');
@@ -322,6 +428,55 @@ describe('popup and manifest', () => {
     const list = name => new Function(`return ${code.match(new RegExp(`const ${name} = (\\[[^\\]]*\\])`))[1]}`)();
     expect(list('SUPPORTED_SITES')).toEqual(constants.SUPPORTED_SITES);
     expect(list('MCP_SITES')).toEqual(constants.MCP_SITES);
+  });
+
+  it('keeps "starting" until the tunnel is up, and asks the daemon once', async () => {
+    const html = fs.readFileSync(path.join(root, 'src/popup/popup.html'), 'utf8');
+    document.body.innerHTML = html.slice(html.indexOf('<body'), html.indexOf('<script'));
+    vi.useFakeTimers();
+    let running = false;
+    const calls = [];
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      calls.push(url);
+      return { ok: true, json: async () => ({ running, url: running ? 'https://t.example' : null, chats: [] }) };
+    }));
+    const api = {
+      runtime: { getManifest: () => ({ version: '1' }) },
+      tabs: { query: async () => [] },
+      storage: { local: fakeStorage({}), onChanged: { addListener() {} } },
+    };
+    new Function('chrome', fs.readFileSync(path.join(root, 'src/popup/popup.js'), 'utf8'))(api);
+    const shown = () => ['stopped', 'starting', 'running']
+      .filter(s => !document.getElementById(`tunnel-${s}`).classList.contains('hidden')).join();
+    await vi.advanceTimersByTimeAsync(10);
+    document.getElementById('btn-start-tunnel').click();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(shown()).toBe('starting');
+    expect(calls.filter(u => u.endsWith('/tunnel/start'))).toEqual(['http://127.0.0.1:8766/tunnel/start']);
+    running = true;
+    await vi.advanceTimersByTimeAsync(1_600);
+    expect(shown()).toBe('running');
+
+    running = false;
+    document.getElementById('btn-start-tunnel').click();
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(shown()).toBe('stopped');
+    expect(document.getElementById('tunnel-error').textContent).toContain('did not start');
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps the published selectors equal to the built-in ones', async () => {
+    const { HARDCODED_SELECTORS } = await import('../../src/shared/selectors.js');
+    // the extension lies in src/mnemostroma/extension here and in src/extension in the public repository
+    const file = ['../../../selectors.json', '../../selectors.json'].map(f => path.join(root, f)).find(fs.existsSync);
+    const published = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(published).toEqual(HARDCODED_SELECTORS);
+  });
+
+  it('starts the worker in Chrome and in Firefox', () => {
+    const { background } = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+    expect(background.scripts).toEqual([background.service_worker]);
   });
 
   it('asks for activeTab rather than all tabs', () => {

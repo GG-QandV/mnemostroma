@@ -100,6 +100,9 @@ If the daemon is not running — see the [main installation guide](https://githu
 
 5. The extension will load successfully and appear in the list.
 
+> **Firefox 121 or newer.** If nothing is captured, allow the sites: click the puzzle icon →
+> the gear next to Mnemostroma → "Always allow", or `about:addons` → Mnemostroma → Permissions.
+
 > **Important for Firefox:** a temporary extension is removed on every browser restart.
 > For a permanent installation without the store, use [Firefox Developer Edition](https://www.mozilla.org/firefox/developer/) or [Firefox ESR with a signed XPI package](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/).
 
@@ -121,7 +124,9 @@ If the daemon is not running — see the [main installation guide](https://githu
 
 ## 6. Updating the Extension
 
-When updating Mnemostroma or changing the extension code:
+The daemon refreshes the files in `~/.mnemostroma/extension` when it starts after an upgrade
+(`mnemostroma install-extension` does the same by hand). The browser keeps running the old code
+until the extension is reloaded: use the **Reload to update** button in the popup, or:
 
 **Chrome / Edge:**
 1. Open the `chrome://extensions/` page

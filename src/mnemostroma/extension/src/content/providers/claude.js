@@ -22,9 +22,6 @@ export default makeParser('claude', '1.0.0', {
     }
     return null;
   },
-  extractConversationId(_meta, payload) {
-    return payload?.conversation_id ?? null;
-  },
   parseDelta(dataLine) {
     const parsed = parseJsonSafe(dataLine);
     if (!parsed.ok) return { control: { type: 'MALFORMED_CHUNK' } };
@@ -37,18 +34,5 @@ export default makeParser('claude', '1.0.0', {
     }
     if (ev?.type === 'message_stop' || ev?.stop_reason || ev?.stop_sequence) return { done: true };
     return { control: { type: ev?.type ? 'SCHEMA_DRIFT' : 'MISSING_FIELD' } };
-  },
-  classifyTurn(payload = {}) {
-    if (payload?.regenerate === true) return 'regenerate';
-    if (payload?.edit_resend === true || payload?.edited === true) return 'edit_resend';
-    return 'new_turn';
-  },
-  finalize(context) {
-    const blocks = context?.blocks ?? [];
-    const textBlocks = blocks.filter((b) => b?.type === 'text').map((b) => b?.text ?? '');
-    const assistantText = textBlocks.length ? textBlocks.join('') : (context?.deltas ?? []).join('');
-    const confidence = assistantText ? 0.9 : 0.5;
-    const warnings = assistantText ? [] : ['MISSING_TEXT'];
-    return { assistantText, confidence, warnings };
   },
 });

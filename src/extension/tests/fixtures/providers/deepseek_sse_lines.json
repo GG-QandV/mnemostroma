@@ -1,0 +1,11 @@
+[
+  "{\"request_message_id\": 1, \"response_message_id\": 2}",
+  "{\"v\": {\"response\": {\"message_id\": 2, \"role\": \"ASSISTANT\", \"fragments\": [{\"id\": 1, \"type\": \"THINK\", \"content\": \"hmm\"}]}}}",
+  "{\"p\": \"response/fragments/-1/content\", \"o\": \"APPEND\", \"v\": \" still\"}",
+  "{\"v\": \" thinking\"}",
+  "{\"p\": \"response/fragments\", \"o\": \"APPEND\", \"v\": [{\"id\": 2, \"type\": \"RESPONSE\", \"content\": \"Deep\"}]}",
+  "{\"p\": \"response/fragments/-1/content\", \"v\": \" answer\"}",
+  "{\"v\": \" here\"}",
+  "{\"p\": \"response/fragments/0/content\", \"o\": \"APPEND\", \"v\": \"late thought\"}",
+  "{\"p\": \"response\", \"o\": \"BATCH\", \"v\": [{\"p\": \"fragments/-1/content\", \"o\": \"APPEND\", \"v\": \".\"}, {\"p\": \"quasi_status\", \"o\": \"SET\", \"v\": \"FINISHED\"}]}"
+]

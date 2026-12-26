@@ -4,7 +4,6 @@ import {
   HEALTH_CHECK_INTERVAL_S,
   SUPPORTED_SITES,
   SELECTORS_REMOTE_URL,
-  DEFAULT_CAPTURE_MODE,
   HOSTNAME_SHORT,
   QUEUE_MAX_ITEMS,
   QUEUE_MAX_BYTES,
@@ -61,6 +60,11 @@ function runHealthCheck() {
   return _healthCheck;
 }
 
+async function isCaptureOn(hostname) {
+  const { globalEnabled, siteEnabled } = await api.storage.local.get(['globalEnabled', 'siteEnabled']);
+  return globalEnabled !== false && (siteEnabled ?? {})[hostname] !== false;
+}
+
 async function healthThenFlush() {
   await runHealthCheck();
   const { daemonAlive } = await api.storage.local.get('daemonAlive');
@@ -80,12 +84,18 @@ async function _doHealthCheck() {
     }
 
     // Daemon alive — reset fail counter, update mcpConfirmed
-    await api.storage.local.set({ daemonAlive: true, healthFailCount: 0, mcpConfirmed: mcpConf });
+    // An unpacked extension keeps running its old code until it is reloaded
+    const packaged = json.extension_version;
+    const updateVersion = packaged && packaged !== api.runtime.getManifest?.().version ? packaged : null;
+    await api.storage.local.set({
+      daemonAlive: true, healthFailCount: 0, mcpConfirmed: mcpConf, updateVersion,
+    });
 
-    const { globalEnabled = true, lastPostOk = true } =
-      await api.storage.local.get(['globalEnabled', 'lastPostOk']);
+    const { globalEnabled = true, lastPostOk = true, brokenSites = {} } =
+      await api.storage.local.get(['globalEnabled', 'lastPostOk', 'brokenSites']);
 
-    if (!globalEnabled || !lastPostOk) badgeYellow(); else badgeGreen();
+    const ok = globalEnabled && lastPostOk && !updateVersion && !Object.keys(brokenSites).length;
+    if (ok) badgeGreen(); else badgeYellow();
 
   } catch {
     await _handleDaemonDown();
@@ -123,7 +133,6 @@ async function mergeDefaults() {
     mcpConfirmed:    false,
     lastPostOk:      true,
     healthFailCount: 0,
-    captureMode:     DEFAULT_CAPTURE_MODE,
   };
 
   const toSet = {};
@@ -170,24 +179,38 @@ api.storage.onChanged.addListener((changes) => {
   const globalChanged = 'globalEnabled' in changes &&
     changes.globalEnabled.newValue !== changes.globalEnabled.oldValue;
   const siteChanged = 'siteEnabled' in changes; // object diff skipped — always refresh
-  if (globalChanged || siteChanged) runHealthCheck();
+  // Switching back on also sends what was waiting
+  if (globalChanged || siteChanged) healthThenFlush();
 });
 
 // ─── Messages ─────────────────────────────────────────────────────────────────
 
-api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  handleMessage(msg)
+/** The browser names the page; the message itself is written by code running in that page. */
+function senderHostname(sender, msg) {
+  try {
+    return new URL(sender?.origin ?? sender?.url ?? sender?.tab?.url).hostname;
+  } catch {
+    return msg.hostname;
+  }
+}
+
+api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  const fromPage = !!sender?.tab;
+  const checked = fromPage ? { ...msg, hostname: senderHostname(sender, msg) } : msg;
+  handleMessage(checked, fromPage)
     .then(r  => { try { sendResponse(r); }                               catch (_) {} })
     .catch(e => { try { sendResponse({ ok: false, error: String(e) }); } catch (_) {} });
   return true; // synchronous true — keeps port open for async response (MV3 required)
 });
 
-async function handleMessage(msg) {
+async function handleMessage(msg, fromPage) {
   const { type } = msg;
 
   if (type === 'SELECTOR_BROKEN') {
     // Red takes priority over yellow — only set yellow if daemon is alive §8.1
     const { daemonAlive = true } = await api.storage.local.get('daemonAlive');
+    const { brokenSites = {} } = await api.storage.local.get('brokenSites');
+    await api.storage.local.set({ brokenSites: { ...brokenSites, [msg.hostname]: Date.now() } });
     if (daemonAlive) badgeYellow();
     return { ok: true };
   }
@@ -213,6 +236,11 @@ async function handleMessage(msg) {
     }
   }
 
+  if (type === 'CLEAR_QUEUE' && !fromPage) {
+    await captureQueue.clear();
+    return { ok: true };
+  }
+
   if (type === 'TRANSPORT_METRIC') {
     return await handleTransportMetric(msg);
   }
@@ -225,10 +253,13 @@ const captureQueue = createCaptureQueue({
   send: sendCollect,
   maxItems: QUEUE_MAX_ITEMS,
   maxBytes: QUEUE_MAX_BYTES,
+  canSend: ({ hostname }) => isCaptureOn(hostname),
   onDelivered: async ({ hostname, payload }) => {
     // POST confirmed daemon is alive — reset fail state
-    await api.storage.local.set({ lastPostOk: true, daemonAlive: true, healthFailCount: 0 });
-    badgeGreen();
+    const { brokenSites = {} } = await api.storage.local.get('brokenSites');
+    delete brokenSites[hostname];
+    await api.storage.local.set({ lastPostOk: true, daemonAlive: true, healthFailCount: 0, brokenSites });
+    if (!Object.keys(brokenSites).length) badgeGreen();
 
     // Increment metrics (Phase 0)
     _runtimeCounters.success++;
@@ -251,14 +282,13 @@ async function handleCollect(msg) {
     return { ok: false, error: 'invalid message' };
   }
 
-  const stored = await api.storage.local.get([
-    'globalEnabled', 'siteEnabled', 'daemonAlive',
-  ]);
+  if (!SUPPORTED_SITES.includes(hostname) || typeof payload.text !== 'string') {
+    return { ok: false, rejected: true };
+  }
 
-  const globalEnabled = stored.globalEnabled !== false;
-  const siteEnabled   = (stored.siteEnabled ?? {})[hostname] !== false;
+  const stored = await api.storage.local.get('daemonAlive');
 
-  if (!globalEnabled || !siteEnabled) {
+  if (!await isCaptureOn(hostname)) {
     badgeYellow(); // capture disabled — §8.1
     return { ok: false, dropped: true, reason: 'disabled' };
   }
@@ -278,6 +308,11 @@ async function handleCollect(msg) {
     _runtimeCounters.error++;
     await api.storage.local.set({ lastPostOk: false });
     await runHealthCheck(); // will set badge red/yellow based on fresh daemon state
+  }
+  if (captureQueue.isRejected(payload)) {
+    await api.storage.local.set({ lastPostOk: false });
+    badgeYellow();
+    return { ok: false, rejected: true };
   }
   return await captureQueue.isDelivered(payload) ? { ok: true } : { ok: false, queued: true };
 }

@@ -12,7 +12,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from mnemostroma.integration.tunnel.state import get_tunnel_token, get_tunnel_url
-from mnemostroma.integration.tunnel.ui_meta import get_meta
+from mnemostroma.integration.tunnel.ui_meta import chat_routes, get_meta
 
 logger = logging.getLogger("mnemostroma.tunnel.observe")
 
@@ -57,11 +57,8 @@ async def handle_tunnel_status(request: Request) -> JSONResponse:
             {"running": True, "url": url, "chats": [], "error": "routes_unavailable"},
         )
 
-    for path, route_cfg in routes.items():
-        client = route_cfg.get("client", "")
-        if not client:
-            continue
-
+    for path, route_cfg in chat_routes(routes):
+        client    = route_cfg["client"]
         meta      = get_meta(client)
         auth_list = route_cfg.get("auth", [])
         needs_tok = meta["needs_token"] and ("bearer" in auth_list)

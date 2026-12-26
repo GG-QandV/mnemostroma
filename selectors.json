@@ -1,0 +1,62 @@
+{
+  "claude.ai": {
+    "responseContainer": ".font-claude-response",
+    "stopButton": "[aria-label=\"Stop Response\" i]",
+    "userMessage": "[data-testid=\"user-message\"]",
+    "regenerateButton": "[aria-label=\"Retry\" i]"
+  },
+  "chatgpt.com": {
+    "responseContainer": "[data-message-author-role=\"assistant\"]",
+    "stopButton": "[aria-label=\"Stop\" i], [aria-label=\"Stop streaming\" i], [data-testid=\"stop-button\"]",
+    "userMessage": "[data-message-author-role=\"user\"]",
+    "regenerateButton": "[aria-label=\"Regenerate\" i]"
+  },
+  "chat.openai.com": {
+    "responseContainer": "[data-message-author-role=\"assistant\"]",
+    "stopButton": "[aria-label=\"Stop\" i], [aria-label=\"Stop streaming\" i], [data-testid=\"stop-button\"]",
+    "userMessage": "[data-message-author-role=\"user\"]",
+    "regenerateButton": "[aria-label=\"Regenerate\" i]"
+  },
+  "perplexity.ai": {
+    "responseContainer": ".prose:not(.max-w-none)",
+    "stopButton": "[data-status=\"streaming\"], [aria-label*=\"Stop\" i], [aria-label*=\"Зупинити\" i], [aria-label*=\"Остановить\" i], [aria-label*=\"Detener\" i], [aria-label*=\"Stop generating\" i]",
+    "userMessage": "[contenteditable=\"true\"]",
+    "regenerateButton": "[aria-label=\"Rewrite\" i]"
+  },
+  "www.perplexity.ai": {
+    "responseContainer": ".prose:not(.max-w-none)",
+    "stopButton": "[data-status=\"streaming\"], [aria-label*=\"Stop\" i], [aria-label*=\"Зупинити\" i], [aria-label*=\"Остановить\" i], [aria-label*=\"Detener\" i], [aria-label*=\"Stop generating\" i]",
+    "userMessage": "[contenteditable=\"true\"]",
+    "regenerateButton": "[aria-label=\"Rewrite\" i]"
+  },
+  "gemini.google.com": {
+    "responseContainer": "message-content, .model-response-text",
+    "stopButton": ".loading-content-spinner-container, .mat-mdc-progress-spinner, button[aria-label*=\"Stop generating\" i], button[aria-label*=\"Stop response\" i], button[aria-label*=\"Зупинити генерацію\" i], button[aria-label*=\"Остановить генерацию\" i], .stop-button",
+    "userMessage": "user-query, .user-query",
+    "regenerateButton": "[aria-label=\"Regenerate draft\" i], [aria-label=\"Повторить\" i]"
+  },
+  "deepseek.com": {
+    "responseContainer": ".ds-markdown",
+    "stopButton": ".stop-button",
+    "userMessage": ".fbb737a4",
+    "regenerateButton": "[aria-label=\"Regenerate\" i]"
+  },
+  "chat.deepseek.com": {
+    "responseContainer": ".ds-markdown",
+    "stopButton": ".stop-button",
+    "userMessage": ".fbb737a4",
+    "regenerateButton": "[aria-label=\"Regenerate\" i]"
+  },
+  "grok.com": {
+    "responseContainer": "[data-testid=\"assistant-message\"]",
+    "stopButton": "[aria-label=\"Stop\" i]",
+    "userMessage": "[data-testid=\"user-message\"]",
+    "regenerateButton": "[aria-label=\"Regenerate\" i]"
+  },
+  "x.com": {
+    "responseContainer": "[data-testid=\"assistant-message\"]",
+    "stopButton": "[aria-label=\"Stop\" i]",
+    "userMessage": "[data-testid=\"user-message\"]",
+    "regenerateButton": "[aria-label=\"Regenerate\" i]"
+  }
+}

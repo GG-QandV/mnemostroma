@@ -68,7 +68,7 @@ describe('DOM-break resilience', () => {
     expect(finalized).not.toHaveBeenCalled();
   });
 
-  it('finalization_timeout metric emitted on timeout', async () => {
+  it('finalization_timeout metric emitted when no text arrives', async () => {
     const metrics = [];
     const core = createTransportCapture({
       provider: 'claude',
@@ -80,7 +80,6 @@ describe('DOM-break resilience', () => {
 
     const reqId = core.startRequest({ url: 'https://claude.ai/api/append_message', method: 'POST' });
     core.addUserInput(reqId, 'q');
-    core.addAssistantDelta(reqId, 'partial');
 
     // Wait for timeout to fire
     await new Promise(r => setTimeout(r, 50));

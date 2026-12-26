@@ -6,17 +6,21 @@ export function parseJsonSafe(text) {
   }
 }
 
+/**
+ * @param {Object} config
+ * @param {() => Object} [config.createState] memory of one response, passed to parseDelta
+ * @param {'sse'|'ndjson'} [config.lineFormat] ndjson = every line is an event
+ */
 export function makeParser(name, version, config) {
   return {
     name,
     version,
     allowlist: config.allowlist ?? null,
+    lineFormat: config.lineFormat ?? 'sse',
     matchRequest: config.matchRequest,
     extractUserInput: config.extractUserInput,
-    extractConversationId: config.extractConversationId,
+    createState: config.createState ?? (() => ({})),
     parseDelta: config.parseDelta,
-    finalize: config.finalize,
-    classifyTurn: config.classifyTurn ?? (() => 'new_turn'),
   };
 }
 

@@ -9,6 +9,7 @@ import pytest
 import httpx
 import respx
 from unittest.mock import AsyncMock, MagicMock, patch, call
+from urllib.parse import urlsplit
 from starlette.testclient import TestClient
 from starlette.requests import Request
 from starlette.responses import Response, JSONResponse
@@ -204,7 +205,7 @@ class TestAuthSelectorPerRoute:
         response = client.post("/messages/", headers=bearer_headers, json={})
         assert response.status_code != 401
 
-    # ── /mcp/grok (Bearer only) ───────────────────────────────────────
+    # ── /mcp/grok (OAuth or Bearer) ───────────────────────────────────────
 
     def test_grok_no_auth_rejected(self, client):
         """Grok: GET /mcp/grok без токена → 401."""
@@ -216,18 +217,40 @@ class TestAuthSelectorPerRoute:
         response = client.get("/mcp/grok", headers=bearer_headers)
         assert response.status_code != 401
 
-    def test_grok_oauth_without_bearer_rejected(self, client):
-        """Grok не принимает OAuth — только Bearer."""
+    @pytest.mark.parametrize("path", ["/mcp/grok", "/mcp/claude", "/mcp/gemini"])
+    def test_new_clients_sign_in_with_oauth(self, client, path):
+        assert client.post(path, json={}).status_code == 401
         with patch(
             "mnemostroma.integration.mcp_oauth_adapter._validate_oauth_token",
             return_value=True,
         ):
-            response = client.get(
-                "/mcp/grok",
-                headers={"Authorization": f"Bearer {OAUTH_TOKEN}"},
-            )
-        # OAuth токен не является Bearer TOKEN — должен отклонить
-        assert response.status_code == 401
+            response = client.post(path, headers={"Authorization": f"Bearer {OAUTH_TOKEN}"}, json={})
+        assert response.status_code != 401
+
+    def test_gemini_takes_no_static_token(self, client, bearer_headers):
+        assert client.post("/mcp/gemini", headers=bearer_headers, json={}).status_code == 401
+
+    @pytest.mark.parametrize("path", ["/mcp", "/mcp/claude", "/mcp/chatgpt", "/mcp/gemini", "/mcp/grok", "/sse"])
+    def test_refusal_tells_where_to_sign_in(self, client, path):
+        method = client.get if path == "/sse" else client.post
+        challenge = method(path).headers["www-authenticate"]
+        assert "invalid_token" not in challenge
+        assert 'scope="memory"' in challenge
+        url = challenge.split('resource_metadata="')[1].split('"')[0]
+        metadata = client.get(url).json()
+        assert urlsplit(metadata["resource"]).path == path  # a client compares it with its address
+        assert metadata["scopes_supported"] == ["memory"]
+        assert client.get(f"{metadata['authorization_servers'][0]}/.well-known/oauth-authorization-server"
+                          ).json()["registration_endpoint"]
+        assert 'error="invalid_token"' in method(
+            path, headers={"Authorization": "Bearer wrong"}).headers["www-authenticate"]
+
+    @pytest.mark.parametrize("path", ["/context-manager", "/health", "/nope", "/mcp/nope"])
+    def test_no_sign_in_metadata_for_other_addresses(self, client, path):
+        assert client.get(f"/.well-known/oauth-protected-resource{path}").status_code == 404
+
+    def test_token_only_routes_do_not_promise_oauth(self, client):
+        assert "www-authenticate" not in client.get("/context-manager").headers
 
     # ── /mcp/chatgpt (OAuth или Bearer) ──────────────────────────────
 

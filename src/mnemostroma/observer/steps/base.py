@@ -21,6 +21,7 @@ class IOEvent:
     intent_vector: np.ndarray | None = None
     role: str | None = None
     project_id: str | None = None
+    observed_at: float | None = None  # epoch seconds; None = now
 
 
 @dataclass

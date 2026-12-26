@@ -47,8 +47,3 @@ export async function sendCollect(payload) {
   console.error('[Mnemostroma] transport: failed after all attempts');
   return outcome;
 }
-
-/** @returns {Promise<boolean>} true only when the daemon acknowledged the payload */
-export async function postCollect(payload) {
-  return (await sendCollect(payload)) === 'ok';
-}

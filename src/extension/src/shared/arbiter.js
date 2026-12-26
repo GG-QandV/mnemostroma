@@ -9,6 +9,16 @@ function textHash(text) {
   return `${text.length}-${(hash >>> 0).toString(16)}`;
 }
 
+const words = (text) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);
+
+/** The page renders markdown, the network brings its source: compare the words. */
+function isSameAnswer(rendered, source) {
+  const shown = [...words(rendered)];
+  if (shown.length < 3) return false;
+  const known = words(source);
+  return shown.filter(w => known.has(w)).length / shown.length >= 0.6;
+}
+
 /**
  * Transport and DOM observe the same exchange. Transport wins: a DOM candidate waits
  * while a transport request is in flight and is discarded if that request was captured.
@@ -22,21 +32,28 @@ export function createArbiter({
   isTransportBusy = () => false,
   now = () => Date.now(),
   pollMs = 500,
-  maxWaitMs = 120_000,
+  maxWaitMs = 900_000, // a request without traffic ends itself much earlier
   claimTtlMs = 30_000,
+  sameTextTtlMs = 900_000, // timers of a background tab may be a minute late
 }) {
-  let claimedAt = null;
+  let claim = null; // the last network capture the page has not shown us yet
   const waiting = new Set();
 
   // A new answer is streaming: an unused claim belongs to an older exchange.
   // Not on request start — providers also POST side requests to matching URLs.
   function transportStreaming() {
-    claimedAt = null;
+    claim = null;
+  }
+
+  function isClaimed(text) {
+    if (!claim) return false;
+    const age = now() - claim.at;
+    return age < claimTtlMs || (age < sameTextTtlMs && isSameAnswer(text, claim.text));
   }
 
   function transport({ userText, assistantText }) {
     if (!assistantText?.trim()) return false;
-    claimedAt = now();
+    claim = { at: now(), text: assistantText };
     commit({ source: 'transport', userText, llmText: assistantText });
     return true;
   }
@@ -55,8 +72,8 @@ export function createArbiter({
       if (!text?.trim()) return;
       const hash = textHash(text);
       if (el.dataset.mnemoCaptured === hash || el.dataset.mnemoPending === hash) return;
-      if (claimedAt !== null && now() - claimedAt < claimTtlMs) {
-        claimedAt = null;
+      if (isClaimed(text)) {
+        claim = null;
         el.dataset.mnemoCaptured = hash;
         return;
       }
@@ -76,30 +93,4 @@ export function createArbiter({
   }
 
   return { transportStreaming, transport, dom };
-}
-
-/**
- * Calls onStable once the latest response differs from what it was at the start
- * and has stopped changing.
- * @returns {() => void} cancel
- */
-export function watchStableText({
-  readText, onStable, isStreaming = () => false, pollMs = 500, stablePolls = 4, maxMs = 120_000,
-}) {
-  const baseline = readText();
-  const started = Date.now();
-  let last = baseline;
-  let same = 0;
-  const timer = setInterval(() => {
-    const text = readText();
-    same = text === last ? same + 1 : 0;
-    last = text;
-    if (text.trim() && text !== baseline && same >= stablePolls && !isStreaming()) {
-      clearInterval(timer);
-      onStable();
-    } else if (Date.now() - started > maxMs) {
-      clearInterval(timer);
-    }
-  }, pollMs);
-  return () => clearInterval(timer);
 }

@@ -16,10 +16,11 @@ On Linux, the tray also starts automatically via `mnemostroma-ui.service` (syste
 
 | Menu item | What it does |
 |---|---|
-| **Daemon: RUNNING / STOPPED** | Shows daemon status (not clickable) |
-| **Open Dashboard** | Opens `mnemostroma watch` terminal dashboard |
+| **Status** | Shows the daemon status |
+| **Open Watch** | Opens the `mnemostroma watch` terminal dashboard |
+| **Restart Daemon** | Restarts the daemon |
 | **Tunnel →** | Submenu with tunnel controls (see below) |
-| **Hard RAM Reset (Emergency)** | Kills all Mnemostroma processes and clears RAM without touching your databases |
+| **Hard RAM Reset (Emergency)** | After a confirmation stops all Mnemostroma processes and starts again the services that were running; your databases are not touched |
 | **Quit** | Stops the tray (daemon keeps running in background) |
 
 ### Tunnel submenu
@@ -27,14 +28,18 @@ On Linux, the tray also starts automatically via `mnemostroma-ui.service` (syste
 | Item | Action |
 |---|---|
 | **Tunnel: Active / Starting… / Off** | Status line, updates every 5s |
-| **▶ Start Tunnel** | Starts Cloudflare tunnel + OAuth adapter |
+| One line per chat | **Copy URL** (and **Copy Token** for Grok) with a hint where to paste it: [connection guide](docs/integration/connectors/TRAY_PROVIDER_CONNECT_GUIDE.md) |
+| **▶ Start Tunnel** | Starts the tunnel + OAuth adapter |
 | **■ Stop Tunnel** | Stops the tunnel gracefully |
-| **↺ Restart Tunnel** | Force kill → 1.5s pause → restart |
-| **✕ Force Kill (Emergency)** | Kills cloudflared immediately |
+| **↺ Restart Tunnel** | Runs `mnemostroma tunnel restart` and tells the result |
+| **✕ Force Kill Tunnel (Emergency)** | After a confirmation stops the tunnel and kills its leftover processes |
 
 ### Tray icon behaviour
 
 - **Icon visible** — tray is running
+- **Green / teal** — a request in the last 5 / 30 seconds; **blue** — ready, waiting
+- **Yellow / orange** — the daemon works, but had warnings / errors in the last minute
+- **Red** — the daemon is not running
 - **No icon** — tray not started or crashed (run `mnemostroma tray` again)
 
 ---
@@ -45,7 +50,7 @@ The extension feeds your web chat conversations (Claude.ai, ChatGPT, etc.) into 
 
 ### Installation
 
-Follow the [Browser Extension Installation Guide](./src/extension/docs/INSTALL.md).
+Follow the [Browser Extension Installation Guide](https://github.com/GG-QandV/mnemostroma/blob/main/src/extension/docs/INSTALL.md).
 
 ### Icon badges
 
@@ -54,7 +59,7 @@ The extension icon in your browser toolbar shows connectivity status:
 | Badge | Meaning |
 |---|---|
 | **Green badge / Clean** | Daemon is running, capture is enabled, last POST succeeded |
-| **Yellow badge / `!`** | Daemon is running but capture is paused, site is disabled, or last POST failed |
+| **Yellow badge / `!`** | Daemon is running but capture is paused, site is disabled, last POST failed, no answer was found on a site, or an update waits for a reload — see the popup |
 | **Red badge / `X`** | Cannot connect to daemon. Run `mnemostroma on` to start it |
 
 ### Tunnel ring

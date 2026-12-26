@@ -2,14 +2,14 @@
 
 ### The memory layer for AI agents
 
-![Version](https://img.shields.io/badge/version-v2.6.10-blue)
+![Version](https://img.shields.io/badge/version-v2.6.11-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![Tests](https://img.shields.io/badge/tests-1899%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-FSL--1.1--MIT-lightgrey)
 
 > *μνήμη (mnḗmē, memory) + στρῶμα (strôma, layer) — the substrate everything rests on.*
 
-> **v2.6.10 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.6.11 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 > **NEW:** Gateway Provider Dispatch — OpenAI-compatible non-streaming Chat Completions with memory injection, observation, admission control and response normalization. See [GATEWAY_PROVIDER.md](./docs/GATEWAY_PROVIDER.md).
 
 ---
@@ -165,7 +165,7 @@ This is not a database with TTL. This is how human memory works.
 
 ## Status
 
-**Current:** v2.6.10 | 2026-12-25
+**Current:** v2.6.11 | 2026-12-26
 
 | Component | Status |
 |---|---|
@@ -183,8 +183,8 @@ This is not a database with TTL. This is how human memory works.
 | Model install CLI | ✅ DONE |
 | **Daemon auto-start scripts** | ✅ DONE — Linux (systemd), macOS, Win |
 | **Hexagonal Storage Refactor** | ✅ DONE — v1.8.0 |
-| **Browser Extension v1.0.5** | ✅ DONE — v2.2.7, ES modules, 6 adapters |
-| **Remote MCP Tunnel — Cloudflare + OAuth** | ✅ DONE — v2.3.0 |
+| **Browser Extension v1.4.0** | ✅ DONE — 6 sites, Chrome and Firefox |
+| **Remote MCP Tunnel — Serveo or Cloudflare, OAuth** | ✅ DONE — 5 web chats |
 | **Tunnel UI Controls — Tray menu + Extension ring** | ✅ DONE |
 | **Tunnel Headless Launch — Path resolution, PID restore, atomic state** | ✅ DONE |
 | **Windows 10/11 Compatibility — Task Scheduler, DPI, tooltip** | ✅ DONE |
@@ -197,7 +197,7 @@ This is not a database with TTL. This is how human memory works.
 
 **Requires Python 3.12+**
 
-> **v2.6.10 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.6.11 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 
 ---
 
@@ -356,7 +356,8 @@ mnemostroma off          # Stop daemon
 **With passthrough proxy (captures Claude Code sessions into memory):**
 
 ```bash
-mnemostroma sse          # Start SSE adapter + proxy on :8767
+mnemostroma service install   # Once: daemon, proxy on :8767, watchdog and tray as services
+mnemostroma on                # Start them
 mnemo                    # Launch Claude Code through the proxy (falls back to direct if proxy is down)
 ```
 
@@ -484,12 +485,12 @@ Mnemostroma includes a lightweight, secure browser extension that allows you to 
 
 > [!IMPORTANT]
 > **Architectural principle of integration with public web chats (Claude.ai, ChatGPT.com, etc.):**
-> * **Web versions of chats do NOT support the MCP protocol directly** because of browser sandbox security restrictions. They cannot run local stdio commands or open direct SSE connections to your system.
+> * **A web chat cannot reach MCP on your computer directly.** It needs a public address, see the Remote MCP section below. Saving your chats does not need it.
 > * For this reason the interaction is split according to Mnemostroma's fundamental invariant:
 >   1. **Memory writing (Browser → Mnemostroma)**: the Mnemostroma browser extension acts as a **"silent observer" (Silent Observer)**. It runs in the background, automatically intercepts your messages and AI responses on supported sites and sends them to the local Mnemostroma database via the daemon's internal WebSocket server (`127.0.0.1:8766`).
->   2. **Memory reading (Mnemostroma → Agents in IDE/CLI)**: reading the accumulated memory context is performed by your local AI assistant (Cursor, VS Code, Claude Desktop, Claude Code), which connects to the Mnemostroma daemon over the standard MCP protocol.
+>   2. **Memory reading (Mnemostroma → Agents in IDE/CLI)**: reading the accumulated memory context is performed by your local AI assistant (Cursor, VS Code, Claude Desktop, Claude Code), which connects to the Mnemostroma daemon over the standard MCP protocol, or by a web chat through the tunnel.
 >
-> Thus, to work with web chats you **do not need to configure MCP in the browser**. Just install the extension and memory will start accumulating automatically!
+> Thus, to save web chats you **do not need to configure MCP**. Just install the extension and memory will start accumulating automatically!
 
 ### Supported Chat Interfaces:
 - **Claude** (`claude.ai`)
@@ -517,17 +518,17 @@ For a detailed step-by-step guide with platform-specific instructions, see the d
 The Mnemostroma icon in your extension bar is fully functional and uses colors + text badges to show real-time connectivity status:
 
 - **Active (Green badge / Clean)**: Everything is perfect. The local daemon is active, global capture is enabled, and the last memory stream POST request was successful.
-- **Warning (Yellow badge / `!` marker)**: Warning status. The daemon is running, but either global memory capture is paused in the popup menu, the current site is disabled, or the last POST request failed.
+- **Warning (Yellow badge / `!` marker)**: Warning status. The daemon is running, but either global memory capture is paused in the popup menu, the current site is disabled, the last POST request failed, no answer could be found on a site, or an updated extension waits for a reload (the popup says which).
 - **Offline (Red badge / `X` marker)**: Offline. The extension cannot connect to the Mnemostroma daemon. Make sure the daemon is running (`mnemostroma start` or universal script).
 
 ### Tunnel Ring Indicator
 A circular ring around the extension icon shows tunnel status independently:
 
-- **Green ring** — Tunnel active. URL has been received and cloudflared is running. Memory tools are available to web chats.
-- **Yellow pulsing ring** — Tunnel starting. cloudflared process is alive but URL not yet received (transient state during launch).
+- **Green ring** — Tunnel active. The public URL is known and the tunnel is running. Memory tools are available to web chats.
+- **Yellow pulsing ring** — Tunnel starting. The process is alive but the URL is not known yet (transient state during launch).
 - **No ring** — Tunnel off. No tunnel process and no URL.
 
-The ring updates every ~3s via `observeFetch()` with dual-port fallback (8769 → 8766, 1500ms timeout). Click the tunnel status text in the popup to start/stop the tunnel directly from the extension.
+The ring updates every 1.5 s while the popup is open; the popup asks the daemon on port 8766. Click the tunnel status text in the popup to start/stop the tunnel directly from the extension.
 
 ---
 
@@ -558,7 +559,7 @@ The installer sets up **five** systemd user units:
 - `mnemostroma-watchdog.service` — Automated health monitor and recovery
 - `mnemostroma-ui.service` — System tray status icon
 - `mnemostroma-sse.service` — **no longer installed**: SSE runs inside the daemon (see UPGRADE.md)
-- `mnemostroma-tunnel.service` — Cloudflare Tunnel + MCP OAuth Adapter
+- `mnemostroma-tunnel.service` — tunnel (Serveo or Cloudflare) + MCP OAuth Adapter
 
 **Quick Commands (Linux):**
 
@@ -598,44 +599,17 @@ powershell -ExecutionPolicy Bypass -File "$env:TEMP\mnemo-install.ps1"
 
 > **Architecture note:** Clients (VS Code, Claude Code, Cursor) will spawn lightweight adapter processes (~70 MB) that connect to this daemon via socket. The daemon persists to maintain cross-session memory; adapters are ephemeral.
 
-### Claude.ai (Web Interface) — Custom MCP Connector
+### Claude.ai and other web chats
 
-Claude.ai supports connecting custom remote MCP servers. While Server-Sent Events (SSE) was the legacy transport, **Streamable HTTP** is the current, modern standard as of the latest MCP specifications. Mnemostroma fully supports both transports.
-
-To connect Mnemostroma as a Custom Connector in **Claude.ai → Settings → Integrations → Add Custom Connector** (or via `https://claude.ai/customize/connectors?modal=add-custom-connector`):
-
-1. **Both adapters start automatically with the daemon** (`mnemostroma on`):
-   * **Streamable HTTP (Recommended, port 8768):** embedded in daemon, no separate step needed.
-   * **SSE (port 8765):** embedded in daemon, no separate step needed.
-2. **Expose the local port** to the internet via Cloudflare Tunnel (recommended) or a similar secure tunneling service (e.g. Serveo), since Claude's servers require a publicly accessible HTTPS URL.
-3. **Fill the Add Custom Connector form** in Claude.ai with the following values:
-
-#### Option A: Streamable HTTP (Recommended)
-| Field | Value | Description |
-|---|---|---|
-| **Type / Transport** | `HTTP` or `Streamable HTTP` | Choose the modern HTTP transport |
-| **Name** | `mnemostroma` | Any identifier for the connector |
-| **Target URL** | `https://mnemo.yourdomain.com/mcp` | Public HTTPS endpoint pointing to port `8768` (path `/mcp`) |
-| **Authorization Header** | `Bearer <your-token>` | Retrieve your secure token: `cat ~/.mnemostroma/sse_token` |
-| **OAuth Settings** | *Leave blank (optional)* | Not required for local deployment |
-
-#### Option B: SSE (Legacy)
-| Field | Value | Description |
-|---|---|---|
-| **Type / Transport** | `SSE` | Choose the Server-Sent Events transport |
-| **Name** | `mnemostroma` | Any identifier for the connector |
-| **Target URL** | `https://mnemo.yourdomain.com/sse` | Public HTTPS endpoint pointing to port `8765` (path `/sse`) |
-| **Authorization Header** | `Bearer <your-token>` | Retrieve your secure token: `cat ~/.mnemostroma/sse_token` |
-| **OAuth Settings** | *Leave blank (optional)* | Not required for local deployment |
-
-> For a complete, step-by-step walkthrough of setting up Cloudflare Tunnels, generating tokens, and testing your endpoint, see the dedicated [Claude.ai Setup Guide](./docs/CLAUDE_AI_SETUP.md).
+A web chat reaches your memory through the tunnel, see the Remote MCP section below.
+Claude.ai step by step: [Claude.ai Setup Guide](./docs/CLAUDE_AI_SETUP.md).
 
 ---
 
 ## <img src="https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/src/extension/assets/plug-thin.svg" width="28" height="28" align="center" /> Remote MCP — Web Chat Integration
 
-Connect Mnemostroma to **Claude.ai**, **ChatGPT**, **Perplexity**, and **Grok**
-directly in the browser — no extension needed, no manual tunnel setup.
+Connect Mnemostroma to **Claude.ai**, **ChatGPT**, **Perplexity**, **Gemini**, and **Grok**
+directly in the browser — no extension needed.
 
 > **How it works in plain language:**
 > Your Mnemostroma runs on your computer. Web chats (Claude.ai, ChatGPT etc.)
@@ -657,30 +631,28 @@ mnemostroma status   # daemon RUNNING ✓
 mnemostroma tunnel start
 ```
 
-On first run, `cloudflared` (~35 MB) is downloaded automatically. You will see:
+The command prints the public address and a separate URL for every chat. The same URLs are in the
+tray (**Tunnel →** the chat **→ Copy URL**).
 
-```
-  Downloading cloudflared...          ✓
-  Starting OAuth adapter :8769...     ✓
-  Starting Cloudflare tunnel...       ✓
+The tunnel goes through Serveo (needs `ssh`). For Cloudflare run
+`mnemostroma tunnel start --provider cloudflare`: `cloudflared` (~35 MB) is downloaded on the first run.
 
-  ┌──────────────────────────────────────────────────────────┐
-  │  Your MCP URL:  https://abc123.trycloudflare.com         │
-  │  Bearer token:  cat ~/.mnemostroma/tunnel_token          │
-  └──────────────────────────────────────────────────────────┘
-```
+**Step 3.** Add the URL of your chat, choose **OAuth** and leave the client ID and secret empty:
 
-**Step 3.** Paste the URL into your chat:
-
-| Chat | Where to paste | Auth |
+| Chat | URL | Where to paste |
 |---|---|---|
-| **Perplexity** | Settings → AI Plugins → MCP URL | None — just paste URL |
-| **Claude.ai** | Settings → Integrations → Add Custom Connector | OAuth — enter your consent secret on the page that opens |
-| **ChatGPT** | Settings → Connectors → Add | OAuth — enter your consent secret on the page that opens |
-| **Grok** | Settings → MCP → Server URL + Bearer token | Paste URL + token from `cat ~/.mnemostroma/tunnel_token` |
+| **Claude.ai** | `<tunnel>/mcp/claude` | Customize → Connectors → Add → Custom → Web |
+| **ChatGPT** | `<tunnel>/mcp/chatgpt` | [chatgpt.com/plugins](https://chatgpt.com/plugins) → + → Add custom MCP server; then install the plugin |
+| **Perplexity** | `<tunnel>/mcp` | Plugins → Add custom → Add MCP connector → Remote; transport Streamable HTTP |
+| **Gemini** | `<tunnel>/mcp/gemini` | Connected apps → custom app; needs an English interface and History on |
+| **Grok** | `<tunnel>/mcp/grok` | [grok.com/connectors](https://grok.com/connectors) → New Connector → Custom; if it asks for a token, see `mnemostroma tunnel status` |
 
-> **Note:** The public URL changes every time you restart the tunnel (free Cloudflare plan).
-> For a permanent URL, see [Permanent Tunnel Setup](docs/tunnel/TUNNEL_SETUP.md).
+On the sign-in page that opens, press **Approve on this computer**, then **Allow**. On another device enter
+the secret from `~/.mnemostroma/oauth_consent_secret`.
+Plans and details per chat: [connection guide](docs/integration/connectors/TRAY_PROVIDER_CONNECT_GUIDE.md).
+
+> **Note:** Without a free Serveo account the tunnel ends after 10 minutes and its address may change.
+> A free Cloudflare URL changes at every start. For a permanent URL, see [Permanent Tunnel Setup](docs/tunnel/TUNNEL_SETUP.md).
 
 ### Register as autostart service
 
@@ -697,8 +669,9 @@ mnemostroma service install --component tunnel
 ### Tunnel CLI reference
 
 ```bash
-mnemostroma tunnel start     # Start tunnel + adapter (foreground, Ctrl+C to stop)
-mnemostroma tunnel stop      # Stop background tunnel service
+mnemostroma tunnel start     # Start tunnel + adapter in the background (--foreground to stay attached)
+mnemostroma tunnel restart   # Restart it
+mnemostroma tunnel stop      # Stop it
 mnemostroma tunnel status    # Show public URL and token
 ```
 
@@ -709,22 +682,22 @@ When running `mnemostroma tray`, the system tray icon includes a **Tunnel** subm
 | Menu item | Action |
 |---|---|
 | **Tunnel: Active / Starting… / Off** | Status line (not clickable, auto-updates every 5s) |
-| **▶ Start Tunnel** | Start cloudflared + OAuth adapter (disabled when already active) |
+| One line per chat | **Copy URL**, and **Copy Token** for Grok |
+| **▶ Start Tunnel** | Start the tunnel + OAuth adapter (disabled when already active) |
 | **■ Stop Tunnel** | Gracefully stop the tunnel |
-| **↺ Restart Tunnel** | Force kill → 1.5s pause → restart (no dialogs) |
-| **✕ Force Kill (Emergency)** | Kill cloudflared via `taskkill /F` (Windows) or `SIGKILL` (Linux/macOS) |
+| **↺ Restart Tunnel** | Run `mnemostroma tunnel restart` and tell the result |
+| **✕ Force Kill Tunnel (Emergency)** | After a confirmation, stop the tunnel and kill its leftover processes |
 
-The tunnel state is read from `~/.mnemostroma/tunnel_url` and `~/.mnemostroma/cloudflared.pid` — no IPC needed. The tray checks these files every 5s and updates the menu accordingly.
+The tray reads the tunnel state from files in `~/.mnemostroma`, the daemon is not needed for that.
 
 ### Security notes
 
 - The tunnel uses a dedicated `~/.mnemostroma/tunnel_token` — isolated from
-  your local `ssetoken`. Revoking tunnel access doesn't affect local IDE connections.
-- All traffic between the chat and Mnemostroma is encrypted via Cloudflare HTTPS.
-- Claude.ai and ChatGPT use OAuth 2.0 with PKCE. Access is granted only after you enter the secret from `~/.mnemostroma/oauth_consent_secret` on the consent page. The approval survives restarts; changing the secret withdraws all approvals.
+  your local `sse_token`. Revoking tunnel access doesn't affect local IDE connections.
+- All traffic between the chat and Mnemostroma is encrypted with HTTPS up to the tunnel provider (Serveo or Cloudflare), which forwards it to you.
+- Every chat signs in with OAuth 2.0 and PKCE; Claude and Grok can use the tunnel token instead. Access is granted only after you approve it: on the computer where Mnemostroma runs, or with the secret from `~/.mnemostroma/oauth_consent_secret`. The approval survives restarts; changing the secret withdraws all approvals.
 - Links with a key in the URL (Grok) carry a key derived from the token, not the token itself. Copy them from the tray, the extension or `/mcp-config`.
-- Your conversation content is never stored by Cloudflare — only the MCP protocol
-  messages (tool calls and results) pass through the tunnel.
+- Only MCP messages (tool calls and their results) pass through the tunnel, not the chats the extension saves.
 
 ---
 
@@ -801,11 +774,14 @@ pip install "mnemostroma[sse]"
 mnemostroma setup   # generates TLS cert + ~/.local/bin/mnemo wrapper
 ```
 
-**Step 2 — Start SSE adapter (includes proxy on :8767):**
+**Step 2 — Install the services once (the proxy on :8767 is one of them) and start them:**
 
 ```bash
-mnemostroma sse
+mnemostroma service install
+mnemostroma on
 ```
+
+Without services run the proxy yourself: `python -m mnemostroma.integration.http_proxy`.
 
 **Step 3 — Launch Claude Code via wrapper:**
 
@@ -874,7 +850,7 @@ All IDEs use the stdio adapter. Multiple IDEs can connect simultaneously — eac
 
 ---
 
-### claude.ai (SSE + browser extension)
+### claude.ai (memory tools + browser extension)
 
 Connect Mnemostroma to claude.ai web chat — tools available to Claude, conversations captured in real time.
 
@@ -961,7 +937,7 @@ Cloud Sync, Subconscious Layer (personalized models), Shared Experience, and Tea
 ---
 
 *Mnemostroma — the memory layer for AI agents*
-*offline · ~100MB working / 1050MB peak · ~20ms · 3019 tests · v2.6.10*
+*offline · ~100MB working / 1050MB peak · ~20ms · 3214 tests · v2.6.11*
 
 # [mnemostroma-protocol]
 
