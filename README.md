@@ -2,14 +2,14 @@
 
 ### The memory layer for AI agents
 
-![Version](https://img.shields.io/badge/version-v2.6.13-blue)
+![Version](https://img.shields.io/badge/version-v2.6.14-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![Tests](https://img.shields.io/badge/tests-1899%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-FSL--1.1--MIT-lightgrey)
 
 > *μνήμη (mnḗmē, memory) + στρῶμα (strôma, layer) — the substrate everything rests on.*
 
-> **v2.6.13 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.6.14 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 > **NEW:** Gateway Provider Dispatch — OpenAI-compatible non-streaming Chat Completions with memory injection, observation, admission control and response normalization. See [GATEWAY_PROVIDER.md](./docs/GATEWAY_PROVIDER.md).
 
 ---
@@ -165,7 +165,7 @@ This is not a database with TTL. This is how human memory works.
 
 ## Status
 
-**Current:** v2.6.13 | 2026-12-26
+**Current:** v2.6.14 | 2026-12-27
 
 | Component | Status |
 |---|---|
@@ -195,9 +195,15 @@ This is not a database with TTL. This is how human memory works.
 
 ## Installation
 
-**Requires Python 3.12, 3.13 or 3.14** (Intel Macs: 3.12 or 3.13)
+**Requires Python 3.12, 3.13 or 3.14** (Intel Macs: 3.12 or 3.13) and git.
 
-> **v2.6.13 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+**Fedora, RHEL, AlmaLinux, Rocky Linux** (9 or 10): run this first. The Python of the system is too new on Fedora 45 and too old on RHEL 9.
+
+```bash
+sudo dnf install -y git-core python3.14
+```
+
+> **v2.6.14 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 
 ---
 
@@ -211,9 +217,9 @@ bash <(curl -fsSL https://raw.githubusercontent.com/GG-QandV/mnemostroma/main/sc
 
 ---
 
-### Option B — pipx (Ubuntu / Debian / Fedora)
+### Option B — pipx (Ubuntu / Debian)
 
-Isolated install for PEP 668 systems. Recommended for most users:
+Isolated install for PEP 668 systems. On Fedora and RHEL use Option A:
 
 ```bash
 # Install pipx if missing
@@ -310,6 +316,7 @@ py -3.12 -m venv "$env:USERPROFILE\.mnemostroma\venv"
 > [!IMPORTANT]
 > **Linux Tray Dependencies:**
 > Native tray support requires: `sudo apt install python3-gi gir1.2-appindicator3-0.1`.
+> On Fedora and RHEL: `sudo dnf install libglvnd-glx libglvnd-egl fontconfig libxkbcommon-x11 xcb-util-cursor xcb-util-keysyms xcb-util-wm`. GNOME shows tray icons only with the extension `gnome-shell-extension-appindicator`.
 > Without these, the `tray` command will fall back to PyQt6 or provide an error message.
 
 ---
@@ -329,7 +336,7 @@ py -3.12 -m venv "$env:USERPROFILE\.mnemostroma\venv"
 Use **Option A** or **Option B**. Do not use `pip install` on modern Ubuntu/Debian.
 
 **`tray` command fails**
-Ensure you installed with `[all]` or `[tray]`. On Linux, verify `python3-gi` is installed.
+Ensure you installed with `[all]` or `[tray]`. On Linux, check the system packages above.
 
 **`mnemostroma: command not found`**
 Ensure your PATH is updated (run `pipx ensurepath` or `source ~/.bashrc`).
@@ -938,7 +945,7 @@ Cloud Sync, Subconscious Layer (personalized models), Shared Experience, and Tea
 ---
 
 *Mnemostroma — the memory layer for AI agents*
-*offline · ~100MB working / 1050MB peak · ~20ms · 3271 tests · v2.6.13*
+*offline · ~100MB working / 1050MB peak · ~20ms · 3278 tests · v2.6.14*
 
 # [mnemostroma-protocol]
 

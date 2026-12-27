@@ -28,6 +28,12 @@ done
 
 if [ -z "$PYTHON_BIN" ]; then
     echo "❌ Python 3.12, 3.13 or 3.14 required."
+    if command -v dnf &>/dev/null; then echo "   Run: sudo dnf install -y git-core python3.14"; fi
+    exit 1
+fi
+if [ "$INSTALL_MODE" == "github" ] && ! command -v git &>/dev/null; then
+    echo "❌ git is required."
+    if command -v dnf &>/dev/null; then echo "   Run: sudo dnf install -y git-core"; else echo "   Run: sudo apt install -y git"; fi
     exit 1
 fi
 

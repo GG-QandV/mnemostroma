@@ -502,6 +502,14 @@ def _write_claude_wrapper(wrapper_path: Path, ca_cert: Path) -> None:
 # Commands
 # ---------------------------------------------------------------------------
 
+def _tray_libs_command() -> str:
+    """The command that installs the system libraries of the tray on this Linux."""
+    import shutil
+    if shutil.which("dnf"):  # Fedora, RHEL and their relatives
+        return "sudo dnf install libglvnd-glx libglvnd-egl fontconfig libxkbcommon-x11 xcb-util-cursor xcb-util-keysyms xcb-util-wm"
+    return "sudo apt install python3-gi gir1.2-appindicator3-0.1"
+
+
 def _cmd_setup() -> None:
     import shutil
     config_dest = _MNEMO_DIR / "config.json"
@@ -578,7 +586,7 @@ def _cmd_setup() -> None:
     print(f"  Tray Extra:     {'[INSTALLED]' if has_tray else '[NOT FOUND]'}")
     
     if sys.platform == "linux" and not has_tray:
-        print("  ⚠ Linux Tray Warning: System libs missing. Run: sudo apt install python3-gi gir1.2-appindicator3-0.1")
+        print(f"  ⚠ Linux Tray Warning: System libs missing. Run: {_tray_libs_command()}")
     
     print("\nNext steps:")
     if sys.platform == "linux":
@@ -1624,7 +1632,7 @@ def dispatch(args_namespace: argparse.Namespace) -> None:
             print("\n❌ Tray feature not installed.")
             print("   Install it with: pip install 'mnemostroma[tray]' or 'mnemostroma[all]'")
             if sys.platform == "linux":
-                print("   On Linux, also install system libs: sudo apt install python3-gi gir1.2-appindicator3-0.1")
+                print(f"   On Linux, also install system libs: {_tray_libs_command()}")
             sys.exit(1)
         except Exception as e:
             print(f"\n❌ Tray failure: {e}")

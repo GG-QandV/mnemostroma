@@ -846,8 +846,10 @@ class Conductor:
             await asyncio.sleep(5)
             try:
                 logger.info("Ensuring Mnemostroma Tray UI is running via systemd...")
+                # --no-block: the tray is ordered after the daemon. If the daemon is being stopped, its
+                # start waits for the stop, and a daemon waiting for the start would be killed.
                 subprocess.run(
-                    ["systemctl", "--user", "start", "mnemostroma-ui"],
+                    ["systemctl", "--user", "--no-block", "start", "mnemostroma-ui"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False

@@ -70,6 +70,37 @@ def test_linux_installer_makes_a_config_before_it_starts_the_service():
     assert steps == sorted(steps)
 
 
+@pytest.mark.parametrize("has, message", [
+    (["dnf"], "Run: sudo dnf install -y git-core python3.14"),
+    (["dnf", "python3.14"], "Run: sudo dnf install -y git-core"),
+    (["python3.14"], "Run: sudo apt install -y git"),
+])
+def test_linux_installer_names_the_missing_package(tmp_path, has, message):
+    for name in has:
+        tool = tmp_path / name
+        tool.write_text("#!/bin/sh\necho True\n")
+        tool.chmod(0o755)
+    run = subprocess.run(["/bin/bash", str(ROOT / "scripts" / "install-daemon.sh")], capture_output=True, text=True,
+                         env={"PATH": str(tmp_path), "HOME": str(tmp_path)}, timeout=30)
+    assert run.returncode == 1
+    assert run.stdout.rstrip().splitlines()[-1].strip() == message
+    assert not (tmp_path / ".mnemostroma").exists()
+
+
+def test_readme_and_installer_name_the_same_packages_for_dnf():
+    command = "sudo dnf install -y git-core python3.14"
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert readme.index(command) < readme.index("### Option A")
+    assert command in (ROOT / "scripts" / "install-daemon.sh").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("found, start", [("/usr/bin/dnf", "sudo dnf install "), (None, "sudo apt install ")])
+def test_tray_libraries_are_named_for_the_package_manager(monkeypatch, found, start):
+    monkeypatch.setattr("shutil.which", lambda name: found if name == "dnf" else None)
+    command = commands._tray_libs_command()
+    assert command.startswith(start) and command.split(start)[1] in (ROOT / "README.md").read_text(encoding="utf-8")
+
+
 def test_windows_uninstaller_saves_first_and_tells_the_truth():
     text = (ROOT / "scripts" / "uninstall-windows.ps1").read_text(encoding="utf-8")
     assert text.index('mnemostroma.exe" off') < text.index("Stop-ScheduledTask") < text.index("Remove-Item $venvDir")
