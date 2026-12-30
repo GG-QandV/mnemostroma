@@ -128,3 +128,13 @@ async def test_the_daemon_passes_the_dates_on(notes):
         found = await conductor.dispatch(tool, {**args, "after": day(11), "before": day(10)})
         assert await ids(found) == {"back10", "back11"}, tool
         assert await ids(await conductor.dispatch(tool, {**args, "before": day(30)})) == {"back40"}, tool
+
+
+async def test_the_guide_for_agents_knows_the_dates():
+    conductor = Conductor()
+    conductor.ctx = object()
+    guide = (await conductor.dispatch("ctx_help", {}))["guide"]
+    for tool in ("ctx_semantic", "ctx_recent"):
+        line = next(x for x in guide.splitlines() if x.startswith(f"| `{tool}`"))
+        assert "`after`" in line and "`before`" in line
+    assert "20ms" not in guide

@@ -82,7 +82,7 @@ async def list_tools() -> list[Tool]:
         ),
         Tool(
             name="ctx_semantic",
-            description="Semantic search in memory. Use this FIRST when you need to find past context, decisions, or code based on meaning or vague descriptions. (~20ms)",
+            description="Semantic search in memory. Use this FIRST when you need to find past context, decisions, or code based on meaning or vague descriptions. (~0.2s)",
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -253,7 +253,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
                 "## Mnemostroma Tools Guide\n\n"
                 "| Tool | When to use |\n"
                 "|---|---|\n"
-                "| `ctx_semantic` | **DEFAULT.** Find past context by meaning/topic. Use this FIRST. (~20ms) |\n"
+                "| `ctx_semantic` | **DEFAULT.** Find past context by meaning/topic. Use this FIRST. (~0.2s) |\n"
                 "| `ctx_anchors` | Find explicit decisions, deadlines, or constraints. (<1ms) |\n"
                 "| `ctx_search` | Find sessions by exact tags (e.g. 'bug', 'docs'). (<1ms) |\n"
                 "| `ctx_full` | Retrieve the FULL verbatim text of a session. Heavy call, use only for exact code/quotes. |\n"

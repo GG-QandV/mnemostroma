@@ -201,7 +201,7 @@ curl -sk https://localhost:8767/health
 
 | Tool | Description |
 |---|---|
-| `ctx_semantic(query)` | Semantic search by meaning (~20ms, MatrixSearch ANN) |
+| `ctx_semantic(query)` | Semantic search by meaning (~0.2 s) |
 | `ctx_get(id)` | Get session by ID |
 | `ctx_search(tags)` | Filter by tags / importance / age |
 | `ctx_anchors(type)` | Decisions, constraints, facts, deadlines (`type="deadline"`) |
