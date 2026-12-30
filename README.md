@@ -44,7 +44,7 @@ Every time you work with an AI agent, Mnemostroma:
 
 A dual-stream async pipeline (Observer + Content) backed by 5 memory layers and
 a Formal Hexagonal Architecture — strictly decoupled via Ports and Repository Adapters
-(SessionRepo, PrecisionRepo) over SQLite WAL. All in ~100MB RAM working (daemon RSS at ~200 sessions) / 1050MB peak budget, ~20ms retrieval.
+(SessionRepo, PrecisionRepo) over SQLite WAL. All in ~100MB RAM working (daemon RSS at ~200 sessions) / 1050MB peak budget, ~0.2 s search.
 
 ---
 
@@ -87,7 +87,7 @@ graph TD
     subgraph Mnemostroma [Mnemostroma Cognitive Framework]
         direction TB
 
-        Observer[The Observer<br>RAM Hot Buffer / 20ms]
+        Observer[The Observer<br>RAM Hot Buffer]
         Dreamer[The Dreamer<br>Background Distillation]
 
         subgraph Hulling [The Hulling Process]
@@ -866,7 +866,7 @@ Mnemostroma writes local diagnostic logs to `logs.db`.
 |                      | Mnemostroma            | MemGPT/Letta      | Zep               | Mem0          |
 | -------------------- | ---------------------- | ----------------- | ----------------- | ------------- |
 | Architecture         | RAM-first sidecar      | LLM-managed pages | Server + Postgres | Cloud API     |
-| Retrieval latency    | **~20ms**              | ~200ms            | ~100ms            | **1.44s p95** |
+| Retrieval latency    | **~0.2 s**             | ~200ms            | ~100ms            | **1.44s p95** |
 | RAM overhead         | ~100MB working · 1050MB peak | ~2GB+             | ~1GB+             | Cloud         |
 | Offline              | **Yes**                | Partial           | No                | No            |
 | GPU required         | **No**                 | Yes               | No                | Cloud         |
@@ -922,7 +922,7 @@ Cloud Sync, Subconscious Layer (personalized models), Shared Experience, and Tea
 ---
 
 *Mnemostroma — the memory layer for AI agents*
-*offline · ~100MB working / 1050MB peak · ~20ms · 3278 tests · v2.6.14*
+*offline · ~100MB working / 1050MB peak · ~0.2 s · 3278 tests · v2.6.14*
 
 # [mnemostroma-protocol]
 
