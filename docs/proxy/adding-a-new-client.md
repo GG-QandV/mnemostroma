@@ -2,7 +2,7 @@
 
 > **Obsolete (2026-12-27).** The interception on port 8764, the client registry and the `mitm_proxy` config
 > section are removed from the code; nothing described below can be configured. See
-> [ADR-007](../adr/ADR-007-opencode-history-reader.md) and, for users, [UPGRADE.md](../../UPGRADE.md).
+> [UPGRADE.md](../../UPGRADE.md).
 > The text is kept as history.
 
 **Scope:** Mnemostroma scoped MITM/passthrough proxy (ADR-005, port :8764)
