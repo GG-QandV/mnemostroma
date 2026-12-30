@@ -404,6 +404,7 @@ copy of the database a day, the last two are kept. See [UPGRADE.md](UPGRADE.md).
 mnemostroma config list       # View all 80+ tunable parameters
 mnemostroma logs --days 7     # Memory growth and calibration report
 mnemostroma watch             # Live terminal dashboard
+mnemostroma principles        # What the memory holds as principles; 'lower <id>' makes one an ordinary note
 mnemostroma tray              # System tray indicator (requires [tray] extra)
 ```
 

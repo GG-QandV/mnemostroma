@@ -21,6 +21,7 @@ opencode is recorded from its own history; the HTTPS interception on port 8764 i
 - The health checks asked a memory tool whether the daemon is alive: a broken tool looked like a dead daemon, and about 8000 such calls a day made two thirds of the log. They ask the daemon itself now.
 - Warnings about conflicts, open questions and changed values were collected on every message, but no agent has been able to read them since April. They are no longer made. What is stored and what `ctx_precision` returns has not changed.
 - `<deadlines>` showed the id of a note instead of its text.
+- A principle (never evicted, first in the search) is made only of the user's own words, at most three a day; what an agent has read or repeated gets ordinary weight. `security.principle_confirmation_required` and `security.max_principles_per_session` take effect. `mnemostroma principles` lists them, `mnemostroma principles lower <id>` makes one an ordinary note.
 - `python -m mnemostroma.tools.reembed --parts` splits long notes stored before long texts were split: the search by meaning knew only their beginning.
 - Model files are compared with the hashes of the published ones: a wrong download is refused, a difference at start is reported in the log (`security.verify_models_on_bootstrap`).
 - Reminders of deadlines and the farewell summary inside `ctx_active` are removed: they reached no agent.

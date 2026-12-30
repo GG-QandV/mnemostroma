@@ -971,6 +971,7 @@ Commands:
   cleanup          Kill stale daemon processes
   install-models   Download/update ML models [--force]
   install-extension Extract browser extension locally
+  principles       Show what is held as a principle | lower <id>
   db-dump-time     Set backup interval in hours
 """)
 
@@ -1137,6 +1138,16 @@ def _cmd_config_set(key: str, value_str: str) -> None:
     _cmd_off()
     _time.sleep(1)
     _cmd_on()
+
+def _cmd_principles(opts: argparse.Namespace) -> None:
+    from mnemostroma.tools.principles import lower, show
+    db_path = _MNEMO_DIR / "mnemostroma.db"
+    if not db_path.exists():
+        print(f"No database at {db_path}")
+        sys.exit(1)
+    code = lower(db_path, opts.id) if opts.action == "lower" else show(db_path)
+    if code:
+        sys.exit(code)
 
 def _cmd_db_dump_time(args: list) -> None:
     """Set backup_interval_hours in config.json."""
@@ -1574,6 +1585,7 @@ _COMMAND_HELP = {
     "tray": "System tray icon",
     "watch": "Live session viewer",
     "logs": "Analyze recent logs",
+    "principles": "Show what the memory holds as principles, or lower one",
     "db-dump-time": "Set the backup interval",
     "cleanup": "Kill stale daemon processes",
     "install-extension": "Extract the browser extension",
@@ -1608,6 +1620,10 @@ def _parse_command_args(command: str, cargs: list) -> argparse.Namespace:
     elif command == "logs":
         parser.add_argument("--days", type=int, default=7)
         parser.add_argument("--json", action="store_true")
+    elif command == "principles":
+        actions = parser.add_subparsers(dest="action")
+        lower = actions.add_parser("lower", help="make it an ordinary note; stop the daemon first", allow_abbrev=False)
+        lower.add_argument("id")
     elif command == "db-dump-time":
         parser.add_argument("hours", nargs="?", type=int)
     elif command == "cleanup":
@@ -1727,6 +1743,7 @@ def dispatch(args_namespace: argparse.Namespace) -> None:
         from mnemostroma.tools.watch import run_watch
         db_path = _MNEMO_DIR / "logs.db"
         run_watch(db_path)
+    elif command == "principles": _cmd_principles(opts)
     elif command == "db-dump-time": _cmd_db_dump_time([] if opts.hours is None else [str(opts.hours)])
     elif command == "cleanup": _cmd_cleanup(cargs)
     elif command == "install-extension": _cmd_install_extension()
