@@ -1,3 +1,47 @@
+## Unreleased
+
+opencode is recorded from its own history; the HTTPS interception on port 8764 is gone. See
+[UPGRADE.md](UPGRADE.md).
+
+### Added
+- The daemon records finished opencode exchanges, and the results of its tools except the content of files, from the history of the local opencode server. On by default; `opencode.capture` and `opencode.exclude_directories` control it.
+- Claude Code, its desktop app included, is recorded through the proxy on port 8767: your messages, the answers and the results of tools. Switch it on with `mnemostroma claude on` (tested on Linux). `claude.capture` and `claude.exclude_directories` control it.
+- Claude Code stays connected when that proxy is down: a small service, `mnemostroma-direct`, takes its port and passes the encrypted connection straight to Anthropic. Nothing is recorded meanwhile; a desktop notification says so. Run `mnemostroma service install` to get it.
+- Results of tools are kept as content and found with `content_search`.
+
+### Changed
+- The proxy no longer adds memory to Claude's requests. `proxy.inject_memory` brings it back for clients that use `ANTHROPIC_BASE_URL`.
+- The proxy keeps running when the daemon stops, and its `/health` answers 200 without the daemon.
+
+### Removed
+- `mnemo` no longer switches to another provider when Anthropic is unreachable.
+- The HTTPS interception on port 8764, its client registry (`mitm_proxy` in the config) and its certificate generation. Remove a global `HTTPS_PROXY=http://127.0.0.1:8764`. `mnemostroma setup` replaces an old `mnemo-opencode`. The old certificate is not removed.
+
+### Fixed
+- After a restart the list of urgent things was empty: deadlines noted before it came back only when they were written again. It is restored from the database now.
+- After a restart search missed the later parts of long notes outside the RAM window. All parts are loaded now.
+- A start loaded the full window of sessions and dropped 30% of them at once. It loads what will be kept: principles and live deadlines first.
+- A daemon whose event loop was stuck was never noticed, because its heartbeat went on. The watchdog now asks it a question and restarts it after two to three minutes without an answer.
+- The watchdog took the last heartbeat of the previous daemon for a ready new one and warned about servers that had not started yet. It now warns about the MCP HTTP server too, and never about a server that is switched off.
+- While the daemon was stuck, the watchdog also killed the proxy again and again, and with it the connection of Claude Code.
+- After a cancelled request the proxy could take the reply to it for the reply to the next one. An error of a tool no longer costs a reconnect.
+- The advice to raise `session_window_size` is gone, it rested on a wrong size of a session.
+- The record of a stop in `logs.db` has the true reason and uptime and is no longer a warning.
+- `logs.db` was never cleaned up, and the background worker logged an error every five minutes a day after the start. Entries older than 30 days are deleted now, and the file shrinks.
+- The end of exchanges longer than about 27 thousand Cyrillic characters was not found by meaning. The limit is twice as high now (64 parts). Notes saved before are not changed.
+- Any date or number like `3.5` or `1/2` in a text became a deadline in 24 hours. A coming date within 60 days is now a deadline on that very day; today's and past dates, versions and timestamps are none.
+- A passed deadline stayed in the list of urgent things until the daemon was restarted.
+- The record of an eviction from RAM named the memory limit as its reason even when it was the number of sessions. Passed deadlines and evictions are ordinary events and no longer warnings.
+- The OAuth connector no longer tries to send `tools/list_changed` over a connection that is already closed.
+- `content_search` returned what it had found in the order of the database and cut off the rest, so the best match was often missing. The nearest comes first now.
+- The watchdog took a proxy without the TLS certificate for dead and killed it again and again.
+- `anchor_replay` and other programs with a database of their own no longer read the history of opencode, which hid exchanges from the daemon.
+- The vectors of the parts of a long note were lost, so search could miss text from its middle. Notes saved before are not changed.
+- The `[user]` and `[assistant]` labels no longer get into descriptions and tags.
+- The decision that a text does not need the NER model was ignored.
+- Different conversations were marked as contradicting each other, which kept them in memory and could turn the tray icon yellow. Only decisions are compared now; the wrong marks are removed when the daemon starts.
+- The retry queue keeps the role and time of a message, and marks it done only when it is on disk.
+
 ## 2.6.14 — 2026-12-27
 
 Installation on Fedora and the RHEL family, and a clean stop on Linux.

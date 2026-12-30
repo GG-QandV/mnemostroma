@@ -53,7 +53,7 @@ class ConsolidationWorker:
     async def _run(self):
         interval = self.ctx.config.dissolver.consolidation_interval_sec
         _retention_interval = 86400  # cleanup logs once per 24h
-        _last_retention = time.time()
+        _last_retention = 0.0  # a daemon restarted every day must clean up too
         self._snapshot_tick = getattr(self, '_snapshot_tick', 0)
         while self._running:
             try:
@@ -77,9 +77,9 @@ class ConsolidationWorker:
                 await self.consolidate()
                 # Log retention: delete entries older than 30 days
                 if time.time() - _last_retention >= _retention_interval:
+                    _last_retention = time.time()
                     if hasattr(self.ctx, 'log_writer') and self.ctx.log_writer:
                         await self.ctx.log_writer.cleanup(retention_days=30)
-                    _last_retention = time.time()
             except Exception as e:
                 logger.error(f"Error in ConsolidationWorker: {e}", exc_info=True)
 
@@ -97,15 +97,21 @@ class ConsolidationWorker:
                 sb.urgency_active = False
                 sb.urgency_expired = True
                 newly_expired.append(sid)
-                logger.warning(f"Deadline expired for session {sid}")
 
             # P0: persist changes (age_signal, urgency) to SQLite
             if self.ctx.persistence:
                 self.ctx.persistence.enqueue_session(sb)
 
+        # The list of urgent things is separate: without this a passed deadline stays in it
+        for item in (getattr(self.ctx, "urgency_index", None) or {}).values():
+            if (item.get("deadline_ts") or now) < now:
+                item["expired"] = True
+
         # For critical state changes like urgency expiry, we flush immediately
-        if newly_expired and self.ctx.persistence:
-            await self._persist_expired(newly_expired)
+        if newly_expired:
+            logger.info(f"Deadlines passed: {len(newly_expired)} sessions")
+            if self.ctx.persistence:
+                await self._persist_expired(newly_expired)
 
         # 2. Calculate retention scores for eviction (not query relevance)
         # retention_score ≠ search score: no query relevance component

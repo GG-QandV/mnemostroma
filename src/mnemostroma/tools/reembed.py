@@ -25,6 +25,7 @@ import numpy as np
 from ..config import Config
 from ..core import ModelRegistry
 from ..models.embedding_utils import aencode_chunks, chunk_content, embed_session_text
+from ..observer.utils import without_speaker_labels
 from ..storage.content import decompress_content
 from ..storage.sqlite import DatabaseManager, init_db
 
@@ -53,7 +54,7 @@ async def reembed(dm: DatabaseManager, models: Any, dry_run: bool = False) -> di
         (full, brief), = await db.execute_fetchall(
             "SELECT content_full, brief FROM sessions WHERE session_id = ?", (sid,)
         )
-        text = (full or brief or "").strip()
+        text = without_speaker_labels((full or brief or "").strip()).strip()
         if not text:
             done["sessions"] -= 1
             done["without_text"] += 1

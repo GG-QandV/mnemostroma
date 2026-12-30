@@ -309,30 +309,12 @@
             }
         }
     },
-    "mitm_proxy": {
-        "host": "127.0.0.1",
-        "port": 8764,
-        "unmatched_host_action": "passthrough",
-        "log_unmatched_hosts": true,
-        "connect_timeout_sec": 10.0,
-        "tunnel_idle_timeout_sec": 300.0,
-        "max_concurrent_tunnels": 256,
-        "clients": [
-            {
-                "client_id": "claude-code-cli",
-                "match_hosts": ["api.anthropic.com", "console.anthropic.com", "statsig.anthropic.com"],
-                "capture_mode": "passthrough",
-                "enabled": true,
-                "description": "Claude Code CLI — прозрачный туннель. Запись сессий идёт не здесь, а через reverse-proxy на 8767 (ANTHROPIC_BASE_URL, ставит лаунчер mnemo). MITM тут ничего не давал: api.anthropic.com в _OBSERVE_SKIP_HOSTS, а inject_hook указывал на несуществующую функцию"
-            },
-            {
-                "client_id": "opencode-gateway",
-                "match_hosts": ["api.deepseek.com", "openrouter.ai"],
-                "capture_mode": "intercept",
-                "inject_hook": "mnemostroma.observer.pipeline.on_openai_compatible_response",
-                "enabled": true,
-                "description": "opencode CLI через OpenAI-совместимый gateway"
-            }
-        ]
+    "opencode": {
+        "capture": true,
+        "exclude_directories": []
+    },
+    "claude": {
+        "capture": true,
+        "exclude_directories": []
     }
 }

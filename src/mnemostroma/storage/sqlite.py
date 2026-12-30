@@ -16,6 +16,9 @@ _LOGS_ID_DB_ = ""  # internal diagnostics id
 
 logger = logging.getLogger("mnemostroma.storage")
 
+# Vectors of the newest content held in memory, about 1.5 KB each; older texts stay on disk.
+_CONTENT_IN_MEMORY = 20_000
+
 
 def _decode_anchor_vector(blob: Any, anchor_id: str, broken: list[str]) -> Any:
     """float32 vector from a stored float16 blob; None and ``anchor_id`` noted if corrupt."""
@@ -104,6 +107,12 @@ async def init_db(db_path: str | Path, config: Any | None = None) -> aiosqlite.C
     # Migrations
     await check_anchor_schema(db)
     await check_session_schema(db)
+    # Before 2.6.15 any two similar conversations were called a contradiction; without a
+    # decision there is none, and the flag keeps a session in RAM for good.
+    await migrate(
+        db, "UPDATE sessions SET conflict = 0 "
+        "WHERE conflict = 1 AND coalesce(tags, '') NOT LIKE '%decision:%'"
+    )
     for index in ALL_INDICES:
         await migrate(db, index)
     await _init_session_words(db)
@@ -428,8 +437,9 @@ class DatabaseManager:
 
         Args:
             limit: Max sessions to load (hydration cap). None = all (legacy).
-                   Ordered by importance rank DESC, created_at DESC —
-                   approximates Score at bootstrap (dissolver_specification.md §9).
+                   What must always be in RAM comes first (principle, live deadline:
+                   dissolver_specification_v1.3 §6), then importance and created_at,
+                   which approximate Score at bootstrap (§11).
 
         Returns:
             List of SessionBrief objects.
@@ -439,10 +449,12 @@ class DatabaseManager:
 
             sql = f"""SELECT {_BRIEF_COLUMNS} FROM sessions
                       ORDER BY
-                        CASE importance
-                          WHEN 'critical'  THEN 3
-                          WHEN 'principle' THEN 3
-                          WHEN 'important' THEN 2
+                        CASE
+                          WHEN importance = 'principle' THEN 5
+                          WHEN deadline_ts > CAST(strftime('%s', 'now') AS INTEGER)
+                               AND NOT COALESCE(urgency_expired, 0) THEN 4
+                          WHEN importance = 'critical'  THEN 3
+                          WHEN importance = 'important' THEN 2
                           ELSE 1
                         END DESC,
                         created_at DESC"""
@@ -590,7 +602,8 @@ class DatabaseManager:
         try:
             import numpy as np
             async with self.db.execute(
-                "SELECT content_id, version, embedding FROM content_versions WHERE embedding IS NOT NULL"
+                "SELECT content_id, version, embedding FROM content_versions WHERE embedding IS NOT NULL "
+                "ORDER BY created_at DESC LIMIT ?", (_CONTENT_IN_MEMORY,),
             ) as cursor:
                 async for row in cursor:
                     content_id, version, raw_bytes = row

@@ -646,6 +646,13 @@ def test_http_read_adapter_routes_exist():
 # BT-16: Tuner — Conflict Detector End-to-End in Observer Pipeline
 # ---------------------------------------------------------------------------
 
+class _DecisionNER:
+    """Reports the whole text as a decision: only decisions can contradict each other."""
+
+    async def extract_entities(self, text, **_):
+        return [{"type": "decision", "value": text, "score": 0.9}]
+
+
 @pytest.mark.asyncio
 async def test_bt16_tuner_conflict_end_to_end(mock_ctx: SystemContext) -> None:
     """BT-16: Conflict detector catches contradicting important decisions in active pipeline."""
@@ -653,7 +660,7 @@ async def test_bt16_tuner_conflict_end_to_end(mock_ctx: SystemContext) -> None:
     from mnemostroma.memory.hnsw import MatrixSearch
 
     mock_ctx.session_index = MatrixSearch(dim=384, max_elements=100)
-    mock_ctx.models.ner = None  # Prevent AsyncMock TypeError
+    mock_ctx.models.ner = _DecisionNER()
 
     # Force embedder to return exact same embeddings for deterministic cosine sim > 0.85
     base_embedding = np.random.rand(384).astype(np.float16)
@@ -682,7 +689,7 @@ async def test_bt16_tuner_conflict_end_to_end(mock_ctx: SystemContext) -> None:
 
     # 2. Observer processes second critical decision (conflicting conclusion)
     sb_2 = await observer_pipeline(
-        text="Критичное требование: выбрали полный переход на MongoDB",
+        text="В качестве БД мы выбрали MongoDB",
         session_id="s_bt16_2",
         ctx=mock_ctx,
     )
@@ -709,9 +716,10 @@ async def test_bt16b_pipeline_width4(mock_ctx: SystemContext) -> None:
     )
     mock_ctx = dataclasses.replace(mock_ctx, config=cfg_4)
     mock_ctx.session_index = MatrixSearch(dim=384, max_elements=100)
-    mock_ctx.models.ner = None
+    mock_ctx.models.ner = _DecisionNER()
 
     base_embedding = np.random.rand(384).astype(np.float16)
+    mock_ctx.models.embedder.encode = lambda text: base_embedding
     mock_ctx.models.embedder.aencode = AsyncMock(return_value=base_embedding)
     # Also set timeout low for test
     from mnemostroma.config import TunerConfig
@@ -727,7 +735,7 @@ async def test_bt16b_pipeline_width4(mock_ctx: SystemContext) -> None:
     assert sb_1.conflict_flag is False
 
     sb_2 = await observer_pipeline(
-        text="Критичное требование: выбрали полный переход на MongoDB",
+        text="В качестве БД мы выбрали MongoDB",
         session_id="s_pw4_2",
         ctx=mock_ctx,
     )

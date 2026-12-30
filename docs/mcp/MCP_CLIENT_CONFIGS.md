@@ -98,7 +98,7 @@
 
 **Конфиги:** `~/.opencode/opencode.json` и `~/.config/opencode/opencode.json`
 **Транспорт:** Streamable HTTP (`type: "remote"`)
-**MITM observer:** `mnemo-opencode` — wrapper с `HTTPS_PROXY=http://127.0.0.1:8764` (генерация: `mnemostroma setup`)
+**Запись разговоров:** демон читает историю локального сервера opencode (настройка `opencode`), прокси не нужен
 
 ```json
 "mnemostroma": {
@@ -109,7 +109,7 @@
 ```
 
 > Примечание: OpenCode использует `type: "remote"` = Streamable HTTP. Порт 8765/SSE вызывает ошибку аутентификации.
-> MITM proxy (порт 8764) записывает user запросы в `raw_observations` (без пайплайна), ответы LLM — в основной observer pipeline. Детали: `docs/mcp/opencode_mitm_observer.md`
+> Interception on port 8764 is gone, see `UPGRADE.md`.
 
 ---
 

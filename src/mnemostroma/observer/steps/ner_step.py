@@ -23,7 +23,7 @@ class NERStep:
                 # cover decisions, prohibitions, technologies and outcomes.
                 use_model = pctx.metadata.get("needs_ner", True)
                 pctx.entities = await pctx.ctx.models.ner.extract_entities(
-                    pctx.event.text,
+                    pctx.metadata.get("stripped", pctx.event.text),
                     threshold=pctx.ctx.config.importance.ner_score_threshold,
                     use_model=use_model,
                 )

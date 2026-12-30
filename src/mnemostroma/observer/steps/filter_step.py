@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from ...subconscious.precision_guard import precision_guard
 from ..filter import needs_model_ner
 from ..marker import structural_prefilter
+from ..utils import without_speaker_labels
 from .base import PipelineContext
 
 if TYPE_CHECKING:
@@ -21,7 +22,7 @@ class FilterStep:
 
     async def run(self, pctx: PipelineContext) -> PipelineContext:
         text = pctx.event.text
-        stripped = text.strip()
+        stripped = without_speaker_labels(text.strip()).strip()
         pctx.metadata["stripped"] = stripped
         
         # 0. Sync pre-filter

@@ -61,7 +61,8 @@ async def test_ctx_evict_delegates_to_dissolver():
     ctx.ram_index["s0"] = _make_sb("s0", score=0.1)
 
     dissolver_mock = MagicMock()
-    async def fake_evict(n):
+    async def fake_evict(n, reason):
+        assert reason == "manual"
         ctx.ram_index.pop("s0", None)
     dissolver_mock.evict_n_oldest = fake_evict
     ctx.dissolver = dissolver_mock

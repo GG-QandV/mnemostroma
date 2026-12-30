@@ -286,16 +286,7 @@ async def run(
     elif not embedded:
         logger.info(f"  Observe: Port {port_ext} already in use (handled by another adapter)")
 
-    coros = [s.serve() for s in servers]
-
-    # opencode MITM proxy — only if the MITM CA exists (mnemostroma setup)
-    if (_MNEMO_DIR / "mitm-ca-cert.pem").exists():
-        from .mnemo_mitm_proxy import run as run_mitm_proxy
-        coros.append(run_mitm_proxy(conductor=conductor))
-        if not embedded:
-            logger.info("  MITM proxy: http://127.0.0.1:8764 (opencode HTTPS_PROXY)")
-
-    await asyncio.gather(*coros)
+    await asyncio.gather(*(s.serve() for s in servers))
 
 
 if __name__ == "__main__":

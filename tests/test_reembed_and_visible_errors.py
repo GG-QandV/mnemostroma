@@ -303,12 +303,21 @@ async def test_embed_session_text_several_chunks_normalised_mean():
 
 async def test_embed_session_text_reports_dropped_beyond_cap():
     fake = FakeEmbedder()
-    text = long_text(60)
+    text = long_text(100)
     total = len(chunk_content(text, "text", tokenizer=None))
     assert total > MAX_CHUNKS_PER_SESSION
     _, chunks, dropped = await embed_session_text(fake, text)
     assert len(chunks) == MAX_CHUNKS_PER_SESSION
     assert dropped == total - MAX_CHUNKS_PER_SESSION
+
+
+async def test_ordinary_long_exchange_is_indexed_to_the_end():
+    """Exchanges of 28-30 thousand Cyrillic characters make 35-38 parts."""
+    text = long_text(40)
+    total = len(chunk_content(text, "text", tokenizer=None))
+    assert total >= 38
+    _, chunks, dropped = await embed_session_text(FakeEmbedder(), text)
+    assert (len(chunks), dropped) == (total, 0)
 
 
 class _StepCtx:
@@ -322,7 +331,7 @@ async def test_embed_step_cap_metrics_and_chunk_metadata():
     from mnemostroma.observer.steps.embed_step import EmbedStep
 
     ctx = _StepCtx(FakeEmbedder())
-    event = IOEvent(text=long_text(60), session_id="s", role="user")
+    event = IOEvent(text=long_text(100), session_id="s", role="user")
     pctx = await EmbedStep().run(PipelineContext(event=event, ctx=ctx))
     assert len(pctx.metadata["chunk_vectors_f32"]) == MAX_CHUNKS_PER_SESSION
     assert ctx.metrics["chunk_cap_hits"] == 1
@@ -581,31 +590,6 @@ async def test_http_proxy_unexpected_reply_format_warns_and_returns_unchanged(ca
     assert resp.status_code == 200
     assert resp.body == b'{"unexpected": 1}'
     assert any("Reply not remembered: unexpected gemini format" in r.message
-               for r in caplog.records)
-
-
-async def test_proxy_passthrough_unexpected_format_warns_and_returns_unchanged(caplog):
-    from mnemostroma.integration.proxy_passthrough import _respond_with
-
-    class Resp:
-        status_code = 502
-        headers = {"content-type": "application/json"}
-
-        async def aread(self):
-            return b"<not json>"
-
-        async def aclose(self):
-            pass
-
-    class Client:
-        async def aclose(self):
-            pass
-
-    with caplog.at_level(logging.WARNING, logger="mnemostroma.passthrough"):
-        resp = await _respond_with(Client(), Resp(), is_messages=True)
-    assert resp.status_code == 502
-    assert resp.body == b"<not json>"
-    assert any("Reply not remembered: unexpected format" in r.message
                for r in caplog.records)
 
 

@@ -1,23 +1,25 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
-"""HTTP Reverse Proxy — transparent agent I/O interception.
+"""The service on port 8767.
 
-BEFORE request → IPC "inject"      → <memory_context> in system prompt
-AFTER response → IPC "outbox_put" → Observer writes to RAM/SQLite
+Claude Code comes in with CONNECT and is served by ``claude_tunnel``: it is recorded and
+nothing in its traffic is changed. Everything else goes to the application below:
+/health, /capture, Gemini, and the older way of Claude, a base URL pointing here
+(ANTHROPIC_BASE_URL), which records only the text of answers.
 
-Agent: ANTHROPIC_BASE_URL=http://127.0.0.1:8767
-
-Reliability:
+Reliability of the application:
   • Circuit Breaker — fail-open if daemon is unavailable
-  • SO_REUSEPORT   — fast restart without "port in use"
+  • direct_line    — holds the port while this service is down
   • streaming finally — Observer receives text even on disconnect
   • Correlation ID  — stable session_id via X-Session-Id
 """
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import socket
+import ssl
 import sys
 import uuid
 from collections.abc import AsyncIterator
@@ -32,10 +34,16 @@ from starlette.responses import Response, StreamingResponse
 from starlette.routing import Route
 
 from mnemostroma.circuit_breaker import CircuitBreaker
+from mnemostroma.config import ClaudeConfig, Config
 from mnemostroma.core.tasks import spawn
 from mnemostroma.integration.body_limit import MIB, BodyLimitMiddleware
-from mnemostroma.ipc_channel import channel_exists
+from mnemostroma.integration.claude_capture import Capture
+from mnemostroma.integration.claude_tunnel import Delivery, Door
+from mnemostroma.integration.common import safe_ipc_call
+from mnemostroma.integration.direct_line import listening_socket, proxy_lock
+from mnemostroma.instance_lock import InstanceLock
 from mnemostroma.ipc_pool import IPCPool
+from mnemostroma.setup.claude_cert import claude_certificate
 
 logger     = logging.getLogger("mnemostroma.http_proxy")
 _ANTHROPIC = "https://api.anthropic.com"
@@ -50,7 +58,14 @@ _pool: IPCPool | None = None
 _cb_inject  = CircuitBreaker("inject",  failure_threshold=3, recovery_timeout=30)
 _cb_observe = CircuitBreaker("observe", failure_threshold=5, recovery_timeout=10)
 
+_PORT_WAIT_SEC = 5
+_HEALTH_DAEMON_SEC = 1.5
+_LAST_WORDS_SEC = 3  # to hand over what is waiting when the service stops
+
 _client: httpx.AsyncClient | None = None
+_inject = False  # proxy.inject_memory
+_door: Door | None = None
+_delivery: Delivery | None = None
 
 
 # ── Lifespan ──────────────────────────────────────────────────────────
@@ -61,20 +76,8 @@ async def lifespan(app):
     _MNEMO_DIR.mkdir(parents=True, exist_ok=True)
     _PROXY_PID.write_text(str(os.getpid()))
 
-    # Wait for socket up to 30s — daemon might start slightly later
-    for attempt in range(15):
-        if channel_exists(_SOCKET):
-            break
-        logger.info(f"Waiting for daemon socket... ({attempt + 1}/15)")
-        await asyncio.sleep(2)
-    else:
-        logger.warning("Daemon socket not found — starting in degraded mode")
-
+    # The pool connects on first use: Claude must not wait for the daemon.
     _pool = IPCPool(str(_SOCKET), size=4)
-    try:
-        await _pool.start()
-    except Exception as e:
-        logger.warning(f"IPC pool start failed ({e}) — Circuit Breaker will handle")
 
     _client = httpx.AsyncClient(
         timeout=httpx.Timeout(connect=10, read=300, write=30, pool=10),
@@ -219,7 +222,8 @@ async def proxy_messages(request: Request) -> Response:
         return body
 
     sid, is_new = _get_or_create_sid(request)
-    body        = await _inject_memory(body, sid)
+    if _inject:
+        body    = await _inject_memory(body, sid)
     streaming   = body.get("stream", False)
     fwd         = _forward_headers(request)
     extra       = {"X-Session-Id": sid} if is_new else {}
@@ -374,16 +378,22 @@ async def _handle_stream(client, path, body, headers, sid, extra, provider) -> R
 
 
 async def health(request: Request) -> Response:
+    """The proxy is well as long as it answers: the watchdog kills it otherwise, and Claude
+    Code would lose its connection because the daemon is being restarted."""
     try:
-        await _pool.call("ctx_active", {})
-        return Response('{"status":"ok", "mcpConfirmed": true}', media_type="application/json")
+        # Less than the watchdog gives us: it must not take a stuck daemon for a stuck proxy.
+        await asyncio.wait_for(_pool.call("ctx_active", {}), _HEALTH_DAEMON_SEC)
+        daemon = True
     except Exception as e:
-        logger.warning("health: daemon unreachable: %s", e)
-        return Response(
-            '{"status":"error"}',
-            status_code=503,
-            media_type="application/json",
-        )
+        logger.info("health: daemon unreachable: %r", e)
+        daemon = False
+    state = {"status": "ok", "mcpConfirmed": daemon}
+    if _door is not None and _delivery is not None:
+        state["claude"] = {
+            "requests": _door.requests, "unparsed": _door.unparsed, "seen": _door.seen, "given": _delivery.given,
+            "waiting": len(_delivery), "dropped": _delivery.dropped,
+        }
+    return Response(json.dumps(state), media_type="application/json")
 
 
 async def capture(request: Request) -> Response:
@@ -432,20 +442,68 @@ app = Starlette(
 app.add_middleware(BodyLimitMiddleware, max_bytes=32 * MIB)
 
 
-def _make_socket(port: int) -> socket.socket:
-    """SO_REUSEPORT — fast restart without "Address already in use"."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    if sys.platform != "win32":  # on Windows the option would allow stealing the port
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    if hasattr(socket, "SO_REUSEPORT"):
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-    sock.bind(("127.0.0.1", port))
-    return sock
+async def _take_port(port: int) -> tuple[InstanceLock, socket.socket]:
+    """Take the port from the direct line, and from an earlier proxy that is still there."""
+    lock = proxy_lock(_MNEMO_DIR, port)
+    for tenth in range(2 * _PORT_WAIT_SEC * 10):  # the direct line looks at the lock and may be in the way
+        if lock.acquire():
+            break
+        if tenth == _PORT_WAIT_SEC * 10:
+            _stop_earlier(lock.holder())
+        await asyncio.sleep(0.1)
+    else:
+        raise SystemExit("another proxy is running")
+    for _ in range(_PORT_WAIT_SEC * 10):
+        try:
+            return lock, listening_socket(port)
+        except OSError:  # Windows: the direct line has not let go yet
+            await asyncio.sleep(0.1)
+    raise SystemExit(f"port {port} is taken by another program")
+
+
+def _stop_earlier(pid: int | None) -> None:
+    import psutil
+
+    from mnemostroma.core.proc_match import runs_module, uses_our_home
+    with contextlib.suppress(psutil.Error):
+        if pid and runs_module((process := psutil.Process(pid)).cmdline(), "mnemostroma.integration.http_proxy") \
+                and uses_our_home(process):
+            logger.warning("stopping an earlier proxy, PID %d", pid)
+            process.terminate()
+
+
+def _settings() -> tuple[ClaudeConfig, bool]:
+    """What to record and whether to inject. This service starts whatever the file holds."""
+    try:
+        config = Config.load(_MNEMO_DIR / "config.json")
+        return config.claude, config.proxy.inject_memory
+    except FileNotFoundError:
+        return ClaudeConfig(), False
+    except Exception as e:  # the folders to leave out are not known, so nothing is recorded
+        logger.warning("config.json is not readable, Claude Code is not recorded: %s", type(e).__name__)
+        return ClaudeConfig(capture=False), False
+
+
+def _claude_door(config: ClaudeConfig, inside: tuple[str, int]) -> tuple[Door, Delivery]:
+    delivery = Delivery(safe_ipc_call)
+    capture, certificate = None, ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    if config.capture:
+        try:
+            certificate.load_cert_chain(claude_certificate(_MNEMO_DIR)[1])
+            certificate.set_alpn_protocols(["http/1.1"])
+            capture = Capture(delivery.put, config.exclude_directories, _MNEMO_DIR / "claude_folders.json")
+        except (ImportError, OSError) as e:  # Claude still gets through, unrecorded
+            logger.warning("Claude Code is not recorded, no certificate: %s", type(e).__name__)
+    return Door(capture, certificate, inside), delivery
 
 
 async def run(port: int = 8767) -> None:
+    global _inject, _door, _delivery
     logging.basicConfig(level=logging.INFO)
-    sock = _make_socket(port)
+    claude, _inject = _settings()
+    inner = listening_socket(0)
+    inner.listen()
+    _door, _delivery = _claude_door(claude, inner.getsockname())
 
     _cert = _MNEMO_DIR / "certs" / "passthrough-cert.pem"
     _key  = _MNEMO_DIR / "certs" / "passthrough-key.pem"
@@ -458,13 +516,23 @@ async def run(port: int = 8767) -> None:
         **({"ssl_certfile": str(_cert), "ssl_keyfile": str(_key)} if _tls else {}),
     )
     srv = uvicorn.Server(cfg)
-    proto = "https" if _tls else "http"
-    logger.info(f"Proxy → {proto}://127.0.0.1:{port}  (TLS={'yes' if _tls else 'no'})")
-    logger.info(f"Agent env: ANTHROPIC_BASE_URL={proto}://127.0.0.1:{port}")
+    lock, sock = await _take_port(port)  # last: from now on Claude Code comes here
+    delivering = asyncio.create_task(_delivery.run(), name="claude_delivery")
+    outer = await asyncio.start_server(_door.serve, sock=sock)
+    logger.info("Proxy on 127.0.0.1:%d (Claude Code: HTTPS_PROXY=http://127.0.0.1:%d; TLS for others: %s)",
+                port, port, "yes" if _tls else "no")
     try:
-        await srv.serve(sockets=[sock])
+        await srv.serve(sockets=[inner])
     finally:
+        outer.close()
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(_LAST_WORDS_SEC):
+                while len(_delivery):
+                    await asyncio.sleep(0.05)
+        delivering.cancel()
         sock.close()
+        inner.close()
+        lock.release()
 
 
 if __name__ == "__main__":

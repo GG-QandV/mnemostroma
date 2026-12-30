@@ -2,6 +2,7 @@
 import pytest
 import asyncio
 import time
+from datetime import datetime, timedelta
 import numpy as np
 from mnemostroma.observer.filter import deterministic_filter, detect_urgency, detect_principle
 from mnemostroma.observer.utils import compress_text, is_quality_brief
@@ -30,7 +31,8 @@ def test_deterministic_filter():
     assert res["urgency"] == "deadline_d"
 
 def test_detect_urgency():
-    level, ts = detect_urgency("Deadline 2026-03-30")
+    day = datetime.now() + timedelta(days=5)
+    level, ts = detect_urgency(f"Deadline {day:%Y-%m-%d}")
     assert level == "deadline_d"
     assert isinstance(ts, int)
     
@@ -41,6 +43,35 @@ def test_detect_urgency():
     level, ts = detect_urgency("Urgent, within an hour!")
     assert level == "deadline_h"
     assert isinstance(ts, int)
+
+
+@pytest.mark.parametrize("form", ["%Y-%m-%d", "%d.%m.%Y", "%d/%m/%y", "%d.%m", "%b %d", "%B %d, %Y", "%Y-%m-%d 18:00", "%Y-%m-%dT18:00"])
+def test_explicit_date_is_the_deadline_itself(form):
+    day = datetime.now() + timedelta(days=9)
+    level, ts = detect_urgency(f"Сдать до {day.strftime(form)}, не позже")
+    assert level == "deadline_d"
+    assert datetime.fromtimestamp(ts).date() == day.date()
+
+
+def test_past_date_does_not_hide_the_next_one():
+    past, future = (datetime.now() + timedelta(days=d) for d in (-3, 4))
+    _, ts = detect_urgency(f"Начали {past:%d.%m.%Y}, сдать {future:%d.%m.%Y}")
+    assert datetime.fromtimestamp(ts).date() == future.date()
+
+
+def test_numbers_and_past_dates_are_no_deadline():
+    now = datetime.now()
+    past, far, soon = (now + timedelta(days=d) for d in (-3, 150, 2))
+    month = soon.strftime("%b").lower()
+    for text in (
+        f"сделано {past:%Y-%m-%d}", f"сделано {past:%d.%m}", f"отчёт за {far:%d.%m}",
+        "ratio 3.5", "tests 1/2", "45.80 euro", "v2.6.14", "10.12.30.1", "path/10.12/x",
+        f"{now:%Y-%m-%d} 05:36 INFO started", f"{now:%Y-%m-%d}T05:36:00Z", f"запись {now:%d.%m.%Y}",
+        f"backup-{soon:%Y-%m-%d}.db", f"{month}ision {soon.day}", f"до {far:%Y-%m-%d}",
+        f"{soon:%b %d} {now.year - 2}",
+    ):
+        assert detect_urgency(text) == ("none", None), text
+
 
 def test_compress_text():
     text = "Ivan Kovalenko chose PostgreSQL. This is the second sentence."

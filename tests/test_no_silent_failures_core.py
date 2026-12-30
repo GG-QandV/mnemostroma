@@ -20,34 +20,27 @@ def _warnings(caplog):
     return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-async def test_pool_reports_failed_reconnect_and_keeps_the_call_error(caplog):
+async def test_pool_keeps_the_call_error_and_its_connection():
     pool = ipc_pool.IPCPool("/nonexistent.sock", size=1)
-    conn = SimpleNamespace(
-        call=AsyncMock(side_effect=ConnectionError("first")),
-        close=AsyncMock(),
-        connect=AsyncMock(side_effect=FileNotFoundError("gone")),
-    )
+    conn = SimpleNamespace(call=AsyncMock(side_effect=ConnectionError("first")), connect=AsyncMock())
     pool._started = True
     pool._pool.put_nowait(conn)
 
     with pytest.raises(ConnectionError, match="first"):
         await pool.call("t", {})
 
-    assert any("reconnect failed" in m for m in _warnings(caplog))
+    conn.connect.assert_not_called()  # the next call reconnects by itself
     assert pool._pool.qsize() == 1
 
 
-async def test_cancel_during_reconnect_is_not_swallowed():
+async def test_cancelled_call_is_not_swallowed_and_returns_its_connection():
     pool = ipc_pool.IPCPool("/nonexistent.sock", size=1)
     pool._started = True
-    pool._pool.put_nowait(SimpleNamespace(
-        call=AsyncMock(side_effect=ConnectionError()),
-        close=AsyncMock(),
-        connect=AsyncMock(side_effect=asyncio.CancelledError),
-    ))
+    pool._pool.put_nowait(SimpleNamespace(call=AsyncMock(side_effect=asyncio.CancelledError)))
 
     with pytest.raises(asyncio.CancelledError):
         await pool.call("t", {})
+    assert pool._pool.qsize() == 1
 
 
 async def test_corrupt_stored_data_is_reported_once_per_query(tmp_path, caplog):

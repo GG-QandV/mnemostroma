@@ -1,0 +1,23 @@
+[Unit]
+Description=Mnemostroma direct line (keeps Claude Code connected while the proxy is down)
+After=network.target
+# Bound to nothing: it is there for the time when the others are not
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+
+WorkingDirectory=%h/.mnemostroma
+ExecStart=%VENV_BIN%/python3 -m mnemostroma.integration.direct_line
+
+Restart=always
+RestartSec=1
+TimeoutStopSec=5
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=mnemostroma-direct
+
+
+[Install]
+WantedBy=default.target

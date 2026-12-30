@@ -47,8 +47,9 @@ class _IPCConn:
 
     async def call(self, tool: str, args: dict) -> Any:
         async with self._lock:
+            msg_id = _next_id()
             payload = json.dumps(
-                {"id": _next_id(), "tool": tool, "args": args},
+                {"id": msg_id, "tool": tool, "args": args},
                 ensure_ascii=False,
             )
             try:
@@ -69,14 +70,27 @@ class _IPCConn:
             except (ConnectionError, OSError) as exc:
                 await self.close()
                 raise ConnectionError(f"IPC transport error: {exc}") from exc
+            except BaseException:
+                # Cancelled, or a reply over the limit: the rest of it is still to come and
+                # the next caller must not get it.
+                self._abort()
+                raise
             if not line:
                 # Daemon closed the connection cleanly — mark it dead.
                 await self.close()
                 raise ConnectionError("Daemon closed connection")
             resp = json.loads(line.decode())
+            if resp.get("id") not in (msg_id, None):  # None: the daemon could not read the request
+                await self.close()
+                raise ConnectionError("IPC reply to another request — connection reset")
             if "error" in resp:
                 raise RuntimeError(resp["error"])
             return resp.get("result")
+
+    def _abort(self) -> None:
+        if self._writer:
+            self._writer.transport.abort()
+        self._writer = self._reader = None
 
     async def close(self) -> None:
         if self._writer:
@@ -142,13 +156,5 @@ class IPCPool:
         conn = await self._pool.get()
         try:
             return await conn.call(tool, args)
-        except Exception:
-            # Recreate connection before returning to the pool
-            try:
-                await conn.close()
-                await conn.connect()
-            except (OSError, TimeoutError, asyncio.TimeoutError) as reconnect_err:
-                logger.warning("IPCPool: reconnect failed, connection left closed: %r", reconnect_err)
-            raise
         finally:
             await self._pool.put(conn)

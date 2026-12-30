@@ -296,37 +296,43 @@ class PersistenceLayer:
                 session_id TEXT    NOT NULL,
                 text       TEXT    NOT NULL,
                 project_id TEXT,
+                role       TEXT,
+                observed_at REAL,
                 created_at INTEGER NOT NULL DEFAULT (unixepoch()),
                 status     TEXT    NOT NULL DEFAULT 'pending',
                 retry      INTEGER NOT NULL DEFAULT 0
             )
         ''')
-        try:
-            await self._db.db.execute(
-                "ALTER TABLE observe_outbox ADD COLUMN project_id TEXT"
-            )
-            await self._db.db.commit()
-        except Exception as e:
-            if "duplicate column" not in str(e):
-                logger.error(f"Outbox migration failed: {e}")
+        for column in ("project_id TEXT", "role TEXT", "observed_at REAL"):
+            try:
+                await self._db.db.execute(f"ALTER TABLE observe_outbox ADD COLUMN {column}")
+                await self._db.db.commit()
+            except Exception as e:
+                if "duplicate column" not in str(e):
+                    logger.error(f"Outbox migration failed: {e}")
         await self._db.db.execute(
             "CREATE INDEX IF NOT EXISTS idx_outbox_status "
             "ON observe_outbox(status, created_at)"
         )
         await self._db.db.commit()
 
-    async def outbox_put(self, session_id: str, text: str, project_id: str | None = None) -> int:
+    async def outbox_put(
+        self, session_id: str, text: str, project_id: str | None = None,
+        role: str | None = None, observed_at: float | None = None,
+    ) -> int:
         text = mask_secrets(text)
         cur = await self._db.db.execute(
-            "INSERT INTO observe_outbox (session_id, text, project_id) VALUES (?,?,?)",
-            (session_id, text, project_id),
+            "INSERT INTO observe_outbox (session_id, text, project_id, role, observed_at) "
+            "VALUES (?,?,?,?,?)",
+            (session_id, text, project_id, role, observed_at),
         )
         await self._db.db.commit()
         return cur.lastrowid
 
     async def outbox_pending(self, limit: int = 20) -> list[dict]:
         async with self._db.db.execute(
-            '''SELECT id, session_id, text, retry, project_id
+            '''SELECT id, session_id, text, retry, project_id, role,
+                      coalesce(observed_at, created_at)
                FROM observe_outbox
                WHERE status = 'pending'
                ORDER BY created_at
@@ -335,7 +341,8 @@ class PersistenceLayer:
         ) as cur:
             rows = await cur.fetchall()
         return [
-            {"id": r[0], "session_id": r[1], "text": r[2], "retry": r[3], "project_id": r[4]}
+            {"id": r[0], "session_id": r[1], "text": r[2], "retry": r[3], "project_id": r[4],
+             "role": r[5], "observed_at": r[6]}
             for r in rows
         ]
 

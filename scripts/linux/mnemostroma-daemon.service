@@ -11,8 +11,6 @@ Type=simple
 KillMode=control-group
 
 WorkingDirectory=%h/.mnemostroma
-ExecStartPre=-/usr/bin/fuser -k -TERM 8767/tcp
-ExecStartPre=/bin/sleep 1
 ExecStart=%VENV_BIN%/python3 -m mnemostroma run
 ExecReload=/bin/kill -HUP $MAINPID
 
@@ -24,7 +22,8 @@ OnFailure=
 
 Environment="DISPLAY=:0"
 Environment="XAUTHORITY=%h/.Xauthority"
-MemoryMax=750M
+# The models and one long exchange take about 1.1 GB; 750M got the daemon killed.
+MemoryMax=1500M
 
 # Startup timeout (v1.8.4)
 TimeoutStartSec=30

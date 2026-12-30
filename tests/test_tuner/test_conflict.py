@@ -9,12 +9,6 @@ from mnemostroma.memory.session_index import SessionBrief
 from mnemostroma.tuner.conflict import check_conflict, decisions_contradict
 
 # A mock Context to satisfy SystemContext typing for check_conflict
-class MockEmbedder:
-    def encode(self, text: str) -> np.ndarray:
-        # returns deterministic vectors based on string hash for simple testing
-        np.random.seed(hash(text) & 0xFFFFFFFF)
-        return np.random.rand(384).astype(np.float16)
-
 class MockMatrixSearch:
     def __init__(self):
         self.vectors = []
@@ -51,7 +45,7 @@ class MockContext:
         self.session_index = MockMatrixSearch()
         self.id_to_sid = {}
         self.sid_to_id = {}
-        self.models = type('obj', (object,), {'embedder': MockEmbedder()})
+        self.models = SimpleNamespace(embedder=_Alike(0.935))
         # check_conflict reads config.tuner.conflict_min_age_sec (time-proximity gate,
         # faec6a0): sessions closer in time than this are the same dialog, not a conflict.
         self.config = SimpleNamespace(tuner=SimpleNamespace(conflict_min_age_sec=7200))
@@ -65,81 +59,98 @@ def base_embedding():
     np.random.seed(42)
     return np.random.rand(512).astype(np.float16)
 
-def test_decisions_contradict():
-    embedder = MockEmbedder()
-    
-    # Matching topics, different conclusions
-    sb1 = SessionBrief(
-        session_id="s1", brief="Решили использовать PostgreSQL вместо MongoDB", 
-        tags=["database"], importance="critical", score=0.9, resolution=1.0, created_at=0,
-        embedding=np.ones(384).astype(np.float16)
-    )
-    
-    # Vector simulation for "highly similar topic"
-    sim_vec = np.ones(384).astype(np.float16)
-    sim_vec[0] = 0.999 # slight perturbation
-    
-    sb2 = SessionBrief(
-        session_id="s2", brief="Выбрали MongoDB вместо PostgreSQL категорически", 
-        tags=["database"], importance="critical", score=0.9, resolution=1.0, created_at=0,
-        embedding=sim_vec
-    )
-    
-    # Should flag as contradiction
-    contradict = decisions_contradict(sb1, sb2, embedder)
-    assert contradict == True
-    
-    # Non-conflicting (different topics altogether)
-    sb3 = SessionBrief(
-        session_id="s3", brief="Используем JWT для авторизации", 
-        tags=["auth"], importance="critical", score=0.9, resolution=1.0, created_at=0,
-        embedding=np.zeros(384).astype(np.float16)
-    )
-    
-    contradict2 = decisions_contradict(sb1, sb3, embedder)
-    assert contradict2 == False  # low cosine sim
-
-
-def test_decisions_contradict_uses_content_full():
-    """ТЗ: сравнение идёт по полному тексту события, а не по мусорному brief."""
-    embedder = MockEmbedder()
-
-    sim_vec = np.ones(384).astype(np.float16)
-    sim_vec[0] = 0.999
-
-    # briefs — мусорные обрывки, но content_full — осмысленные решения
-    sb1 = SessionBrief(
-        session_id="s1", brief="Мусор обрыв", tags=["database"],
-        importance="critical", score=0.9, resolution=1.0, created_at=0,
-        embedding=np.ones(384).astype(np.float16),
-        content_full="Решили использовать PostgreSQL вместо MongoDB",
-    )
-    sb2 = SessionBrief(
-        session_id="s2", brief="Другой мусор", tags=["database"],
-        importance="critical", score=0.9, resolution=1.0, created_at=0,
-        embedding=sim_vec,
-        content_full="Выбрали MongoDB вместо PostgreSQL категорически",
+def _record(*decisions, tags=(), project=None, text=""):
+    return SessionBrief(
+        session_id="s", brief=text or "brief", content_full=text or None,
+        tags=[*tags, *(f"decision:{d}" for d in decisions)], importance="important",
+        score=0.5, resolution=1.0, created_at=0, project_id=project,
+        embedding=np.ones(384, dtype=np.float16),
     )
 
-    # Конфликт обнаруживается, несмотря на мусорные briefs
-    assert decisions_contradict(sb1, sb2, embedder) is True
 
-    # Одинаковый вывод — не конфликт (edit-ratio по content_full близок к 1)
-    sb_same = SessionBrief(
-        session_id="s4", brief="Мусор", tags=["database"],
-        importance="critical", score=0.9, resolution=1.0, created_at=0,
-        embedding=sim_vec,
-        content_full="Решили использовать PostgreSQL вместо MongoDB окончательно",
-    )
-    assert decisions_contradict(sb1, sb_same, embedder) is False
-    
+class _Alike:
+    """Two different texts are exactly ``similarity`` alike."""
+    def __init__(self, similarity):
+        self.first, self.similarity = None, similarity
 
-def test_check_conflict(mock_ctx, base_embedding):
+    def encode(self, text):
+        self.first = self.first or text
+        s = self.similarity
+        return np.array([1.0, 0.0] if text == self.first else [s, (1 - s * s) ** 0.5])
+
+
+# Similarities measured with the shipped model on 2026-12-27.
+@pytest.mark.parametrize("a, b, similarity", [
+    ("порт 8764 для прокси", "порт 9100 для прокси", 0.926),
+    ("хранить логи 90 дней", "хранить логи 14 дней", 0.943),
+    ("релиз в пятницу", "релиз в понедельник", 0.939),
+    ("писать сервис оплаты на Go", "писать сервис оплаты на Rust", 0.932),
+    ("deploy on Fly", "deploy on Hetzner", 0.928),
+    ("использовать PostgreSQL вместо MongoDB", "MongoDB вместо PostgreSQL", 0.981),
+])
+def test_a_different_conclusion_about_one_subject_is_a_contradiction(a, b, similarity):
+    assert decisions_contradict(_record(a), _record(b), _Alike(similarity)) is True
+    assert decisions_contradict(_record(b), _record(a), _Alike(similarity)) is True
+
+
+@pytest.mark.parametrize("a, b, similarity", [
+    ("порт 8764 для прокси", "порт 8764 для прокси", 1.0),               # the same
+    ("PostgreSQL 16", "PostgreSQL 16 на порту 5433", 0.907),             # refined
+    ("релиз в пятницу", "выпускаем релиз в пятницу вечером", 0.967),
+    ("хранить логи 90 дней", "держать логи девяносто дней", 0.946),      # reworded
+    ("использовать PostgreSQL для проекта", "PostgreSQL для нашего проекта", 0.956),
+    ("использовать PostgreSQL", "использовать Tailwind", 0.896),         # another subject
+    ("JWT для авторизации", "OAuth для входа через Google", 0.903),
+    ("Redis", "Memcached", 0.95),                                        # subject unknown
+    ("PostgreSQL вместо MongoDB", "PostgreSQL вместо MySQL", 0.95),      # both may hold
+])
+def test_what_is_not_a_contradiction(a, b, similarity):
+    assert decisions_contradict(_record(a), _record(b), _Alike(similarity)) is False
+
+
+def test_conversations_without_decisions_never_contradict():
+    """Two different talks are about 0.85 alike for this model: 3399 of 8070 were flagged."""
+    a = _record(tags=["database"], text="Какую рыбу едят цапли на пруду")
+    b = _record(tags=["database"], text="Настроили туннель и проверили вход")
+    assert decisions_contradict(a, b, _Alike(0.99)) is False
+    assert decisions_contradict(a, _record("порт 8764"), _Alike(0.99)) is False
+
+
+def test_every_decision_of_a_record_is_compared():
+    a = _record("синяя кнопка", "хранить логи 90 дней")
+    b = _record("тариф для команд", "хранить логи 14 дней")
+    assert decisions_contradict(a, b, _Alike(0.94)) is True
+
+
+def test_another_project_may_decide_otherwise():
+    a, b = "порт 8764 для прокси", "порт 9100 для прокси"
+    assert decisions_contradict(_record(a, project="p1"), _record(b, project="p2"), _Alike(0.93)) is False
+    assert decisions_contradict(_record(a, project="p1"), _record(b, project="p1"), _Alike(0.93)) is True
+    assert decisions_contradict(_record(a, project="p1"), _record(b), _Alike(0.93)) is True
+
+
+async def test_flags_without_a_decision_are_dropped_when_the_database_opens(tmp_path):
+    from mnemostroma.storage.sqlite import init_db
+    db = await init_db(tmp_path / "t.db")
+    for sid, tags in [("false", '["database"]'), ("none", None), ("true", '["decision:port 8764"]')]:
+        await db.execute(
+            "INSERT INTO sessions (session_id, created_at, importance, tags, brief, conflict) "
+            "VALUES (?, 1, 'important', ?, 'b', 1)", (sid, tags))
+    await db.commit()
+    await db.close()
+
+    db = await init_db(tmp_path / "t.db")
+    rows = await db.execute_fetchall("SELECT session_id FROM sessions WHERE conflict = 1")
+    await db.close()
+    assert [sid for sid, in rows] == ["true"]
+
+
+def test_check_conflict(mock_ctx, base_embedding, caplog):
     """Test full conflict checker scanning HNSW and RAM index."""
     # Insert existing session
     sb_old = SessionBrief(
         session_id="old_1", brief="GraphQL API selected as primary protocol", 
-        tags=["api", "graphql"], importance="critical", score=0.9, resolution=1.0,
+        tags=["api", "decision:GraphQL for the public protocol"], importance="critical", score=0.9, resolution=1.0,
         created_at=int(time.time()) - 86400,   # past the time-proximity gate
         embedding=base_embedding
     )
@@ -155,7 +166,7 @@ def test_check_conflict(mock_ctx, base_embedding):
     
     sb_new = SessionBrief(
         session_id="new_1", brief="REST API selected instead of GraphQL", 
-        tags=["api", "rest"], importance="critical", score=0.9, resolution=1.0, created_at=int(time.time()),
+        tags=["api", "decision:REST for the public protocol"], importance="critical", score=0.9, resolution=1.0, created_at=int(time.time()),
         embedding=sim_vec
     )
     
@@ -164,12 +175,13 @@ def test_check_conflict(mock_ctx, base_embedding):
     assert is_conflict is True
     assert sb_new.conflict_flag is True
     assert sb_old.conflict_flag is True
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]  # would colour the tray
 
 def test_conflict_ignores_background(mock_ctx, base_embedding):
     """Test that background/important sessions do not trigger critical conflicts if not critical."""
     sb_old = SessionBrief(
         session_id="old_2", brief="I like GraphQL", 
-        tags=["api", "graphql"], importance="background", score=0.5, resolution=1.0,
+        tags=["api", "decision:GraphQL for the public protocol"], importance="background", score=0.5, resolution=1.0,
         created_at=int(time.time()) - 86400,   # past the gate: importance is what must stop it here
         embedding=base_embedding
     )
@@ -182,7 +194,7 @@ def test_conflict_ignores_background(mock_ctx, base_embedding):
     sim_vec = base_embedding.copy()
     sb_new = SessionBrief(
         session_id="new_2", brief="GraphQL is replaced by REST", 
-        tags=["api", "rest"], importance="critical", score=0.9, resolution=1.0, created_at=int(time.time()),
+        tags=["api", "decision:REST for the public protocol"], importance="critical", score=0.9, resolution=1.0, created_at=int(time.time()),
         embedding=sim_vec
     )
     

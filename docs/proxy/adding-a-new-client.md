@@ -1,5 +1,10 @@
 # Adding a New Proxy Client
 
+> **Obsolete (2026-12-27).** The interception on port 8764, the client registry and the `mitm_proxy` config
+> section are removed from the code; nothing described below can be configured. See
+> [UPGRADE.md](../../UPGRADE.md).
+> The text is kept as history.
+
 **Scope:** Mnemostroma scoped MITM/passthrough proxy (ADR-005, port :8764)
 **Audience:** Operator / developer adding a client to the Client Registry.
 

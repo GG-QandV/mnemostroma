@@ -291,7 +291,7 @@ async def main() -> None:
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
 
-    # Write current session_id for proxy_passthrough
+    # Write current session_id for the proxy
     try:
         result = await asyncio.wait_for(_ipc_call("ctx_active", {}), timeout=3.0)
         sid = (result or {}).get("session_id") or f"passthrough-{date.today().isoformat()}"

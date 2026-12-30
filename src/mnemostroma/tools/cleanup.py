@@ -203,7 +203,7 @@ def emergency_cleanup(restart_services: bool = True) -> bool:
     try:
         import psutil
 
-        from mnemostroma.core.proc_match import is_mnemostroma_cmdline, uses_our_home
+        from mnemostroma.core.proc_match import is_mnemostroma_cmdline, runs_module, uses_our_home
     except ImportError:
         print("Error: 'psutil' is required for cleanup logic.")
         return False
@@ -232,6 +232,8 @@ def emergency_cleanup(restart_services: bool = True) -> bool:
             cmdline = p.info['cmdline'] or []
             if not is_mnemostroma_cmdline(cmdline) or not uses_our_home(p):
                 continue
+            if runs_module(cmdline, "mnemostroma.integration.direct_line"):
+                continue  # Claude Code is connected through it while the proxy is away
 
             print(f"🗡️  Killing PID {pid}: {' '.join(cmdline)[:80]}...")
             p.terminate()

@@ -29,9 +29,9 @@ def age_signal(created_at: float, now: float) -> str:
 
 @dataclass
 class RawObservation:
-    """Raw MITM proxy observation queued for async SQLite write.
+    """Raw observation queued for async SQLite write.
 
-    Created by mnemo_mitm_proxy._observe() via dispatch("observe_raw", ...),
+    Created via dispatch("observe_raw", ...),
     queued via DatabaseManager.queue_write(), and flushed to the
     raw_observations table by the single-writer worker task — never
     on the caller's event loop.
@@ -106,3 +106,19 @@ class SessionBrief:
     # without them would silently stop matching anything below the summary level.
     # ~768 bytes per chunk, a few per session — cheap next to what they buy.
     chunk_vectors: list = field(default_factory=list)
+
+
+def urgency_item(sb: SessionBrief, now: float) -> dict | None:
+    """The entry of ``ctx.urgency_index`` for a session; None if it has no deadline."""
+    if sb.urgency == "none" or not sb.deadline_ts:
+        return None
+    return {
+        "value": sb.brief,
+        "session_id": sb.session_id,
+        "deadline_ts": sb.deadline_ts,
+        "hours_left": round((sb.deadline_ts - now) / 3600, 1),
+        "urgency": sb.urgency,
+        "importance": sb.importance,
+        "tags": sb.tags,
+        "expired": sb.urgency_expired,
+    }

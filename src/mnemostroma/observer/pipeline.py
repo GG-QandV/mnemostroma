@@ -74,14 +74,15 @@ async def observer_pipeline(
     if pctx.should_abort:
         return None
 
+    words = pctx.metadata["stripped"]  # what is analysed; event.text is what is stored
+
     # 2. Parallel NER + Embed (Step 1)
     # Orchestrator handles parallelism to maintain latency budget.
-    ner_pctx = PipelineContext(event=event, ctx=ctx)
-    embed_pctx = PipelineContext(event=event, ctx=ctx)
-    
-    # Share 'stripped' from first step
-    ner_pctx.metadata["stripped"] = pctx.metadata["stripped"]
-    embed_pctx.metadata["stripped"] = pctx.metadata["stripped"]
+    # Each branch starts with everything the filter found out (its verdict on the NER
+    # model included) and hands back everything it produced: a list of fields here lost
+    # the chunk vectors and that verdict without a trace.
+    ner_pctx = PipelineContext(event=event, ctx=ctx, metadata=dict(pctx.metadata))
+    embed_pctx = PipelineContext(event=event, ctx=ctx, metadata=dict(pctx.metadata))
 
     pipe_start = time.time()
     await asyncio.gather(
@@ -95,8 +96,8 @@ async def observer_pipeline(
     # Merge results into main pctx (USER Refinement 2)
     pctx.entities = ner_pctx.entities
     pctx.embedding = embed_pctx.embedding
-    # Also merge f32 embedding for downstream components
-    pctx.metadata["embedding_f32"] = embed_pctx.metadata.get("embedding_f32")
+    pctx.metadata.update(ner_pctx.metadata)
+    pctx.metadata.update(embed_pctx.metadata)
 
 
     # Embedding failed: do NOT substitute a random vector. A random unit vector in
@@ -153,7 +154,7 @@ async def observer_pipeline(
     # 4. Marker (Step 2)
     source_type = getattr(pctx, 'source_type', SourceType.USER) or SourceType.AGENT
     pctx.mark_result = await _marker(
-        text, source_type, session_id, ctx,
+        words, source_type, session_id, ctx,
         pending_emotions=ctx.pending_emotions,
         embedding=embedding_f32,
     )
@@ -170,10 +171,10 @@ async def observer_pipeline(
         ctx.pending_emotions = [e for e in ctx.pending_emotions if e.pending]
 
     # Detector signals
-    urgency, deadline_val = detect_urgency(text)
+    urgency, deadline_val = detect_urgency(words)
     pctx.metadata["urgency"] = urgency
     pctx.metadata["deadline_ts"] = deadline_val
-    pctx.metadata["conflict_signal"] = any(w in text.lower() for w in CONFLICT)
+    pctx.metadata["conflict_signal"] = any(w in words.lower() for w in CONFLICT)
     
     pctx.importance = _float_to_importance(
         pctx.mark_result.entity.importance if pctx.mark_result.entity else 0.3

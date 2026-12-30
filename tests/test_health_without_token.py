@@ -13,7 +13,6 @@ from mnemostroma.integration import (
     mcp_http_adapter,
     mcp_oauth_adapter,
     mcp_sse_adapter,
-    proxy_passthrough,
 )
 
 SECRET = "/home/someone/.mnemostroma/daemon.sock exploded"
@@ -52,17 +51,18 @@ def test_adapter_health(module, app, monkeypatch, caplog):
 
 
 def test_proxy_health(monkeypatch, caplog):
+    caplog.set_level("INFO")
     client = TestClient(Starlette(routes=[Route("/health", http_proxy.health)]))
+    monkeypatch.setattr(http_proxy, "_door", None)
     monkeypatch.setattr(http_proxy, "_pool", AsyncMock(call=AsyncMock(side_effect=OSError(SECRET))))
 
     r = client.get("/health")
 
-    assert (r.status_code, r.json()) == (503, {"status": "error"})
+    assert (r.status_code, r.json()) == (200, {"status": "ok", "mcpConfirmed": False})
     assert SECRET in caplog.text
 
 
-def test_passthrough_and_gateway_health_are_bare():
-    assert TestClient(proxy_passthrough.make_passthrough_app()).get("/health").json() == {"status": "ok"}
+def test_gateway_health_is_bare():
     app = Starlette(routes=[Route("/healthz", gateway_routes._healthz)])
     assert TestClient(app).get("/healthz").json() == {"status": "ok"}
 

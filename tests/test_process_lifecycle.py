@@ -342,6 +342,7 @@ def _patched_run(monkeypatch, exit_calls, flushed_at_exit, stream, run_impl):
 
 
 def test_dispatch_run_exits_after_asyncio_run_with_flush(monkeypatch):
+    monkeypatch.chdir(".")  # `run` changes the folder; this restores it
     stream, exit_calls, flushed_at_exit, order = FakeStream(), [], [], []
 
     def run_impl():
@@ -357,6 +358,7 @@ def test_dispatch_run_exits_after_asyncio_run_with_flush(monkeypatch):
 
 
 def test_dispatch_run_no_hard_exit_when_daemon_raises_system_exit(monkeypatch):
+    monkeypatch.chdir(".")  # `run` changes the folder; this restores it
     stream, exit_calls, flushed_at_exit = FakeStream(), [], []
 
     def run_impl():

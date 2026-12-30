@@ -23,6 +23,19 @@ _SENTENCE_PROTECT = ("т.е.", "т.д.", "т.п.", "и.т.д.", "и.т.п.", "г
 _SENTENCE_END = ".,;!?…:—"
 
 
+_SPEAKER_LABEL = re.compile(r"^\[(?:user|assistant)\][ \t]*(?:\r?\n|\Z)", re.MULTILINE)
+
+
+def without_speaker_labels(text: str) -> str:
+    """The words of a captured exchange without its ``[user]`` / ``[assistant]`` lines.
+
+    The labels are stored to show who said what, but to the models they are noise: they
+    became the start of the brief and a person called "user". Only a text that opens with
+    a label is an exchange; anything else is returned as it is.
+    """
+    return _SPEAKER_LABEL.sub("", text) if _SPEAKER_LABEL.match(text) else text
+
+
 def _split_sentences(text: str) -> list[str]:
     """Делит текст на предложения без ложных разрывов.
 

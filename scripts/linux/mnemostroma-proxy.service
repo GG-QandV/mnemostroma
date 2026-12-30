@@ -1,15 +1,15 @@
 [Unit]
 Description=Mnemostroma HTTP Proxy (port 8767)
 After=mnemostroma-daemon.service network.target
-BindsTo=mnemostroma-daemon.service
+# Not BindsTo: Claude Code reaches Anthropic through this service, with or without the daemon
+# Never give up: a proxy that fails at start must come back once it is repaired
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 KillMode=control-group
 
 WorkingDirectory=%h/.mnemostroma
-ExecStartPre=-/usr/bin/fuser -k -TERM 8767/tcp
-ExecStartPre=/bin/sleep 1
 ExecStart=%VENV_BIN%/python3 -m mnemostroma.integration.http_proxy
 ExecReload=/bin/kill -HUP $MAINPID
 

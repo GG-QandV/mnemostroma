@@ -11,6 +11,8 @@ from ..core.redact import mask_secrets
 
 logger = logging.getLogger("mnemostroma.logging")
 
+_CLEANUP_BATCH = 10_000  # rows deleted at once; new entries are written in between
+
 class LogWriter:
     """Async structured log writer to logs.db."""
 
@@ -21,6 +23,8 @@ class LogWriter:
         self._task: asyncio.Task | None = None
         self._running = False
         self._flush_count = 0
+        # One connection, several writers: VACUUM fails inside another's transaction.
+        self._write_lock = asyncio.Lock()
 
     async def start(self):
         """Initialize DB and start flush worker."""
@@ -60,6 +64,11 @@ class LogWriter:
         """)
         await self._db.execute(
             "CREATE INDEX IF NOT EXISTS idx_dissolution_ts ON dissolution_log(ts)"
+        )
+        # Hourly sizes for the growth forecast, which reads them from this database.
+        await self._db.execute(
+            "CREATE TABLE IF NOT EXISTS db_snapshots "
+            "(ts INTEGER NOT NULL, db_size_mb REAL NOT NULL, logs_size_mb REAL NOT NULL)"
         )
 
         await self._db.commit()
@@ -116,12 +125,13 @@ class LogWriter:
                     continue
 
                 if batch and self._db:
-                    await self._db.executemany(
-                        "INSERT INTO onnx_logs (ts, component, event, data, latency_ms, session_id, level) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        batch
-                    )
-                    await self._db.commit()
+                    async with self._write_lock:
+                        await self._db.executemany(
+                            "INSERT INTO onnx_logs (ts, component, event, data, latency_ms, session_id, level) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            batch
+                        )
+                        await self._db.commit()
                     for _ in range(len(batch)):
                         self.queue.task_done()
                     self._flush_count += len(batch)
@@ -155,12 +165,13 @@ class LogWriter:
                 break
         if batch and self._db:
             try:
-                await self._db.executemany(
-                    "INSERT INTO onnx_logs (ts, component, event, data, latency_ms, session_id, level) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    batch
-                )
-                await self._db.commit()
+                async with self._write_lock:
+                    await self._db.executemany(
+                        "INSERT INTO onnx_logs (ts, component, event, data, latency_ms, session_id, level) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        batch
+                    )
+                    await self._db.commit()
                 for _ in range(len(batch)):
                     self.queue.task_done()
             except Exception as e:
@@ -171,11 +182,48 @@ class LogWriter:
         if self._db is None:
             return
         ts = int(time.time())
-        await self._db.execute(
-            "INSERT INTO db_snapshots (ts, db_size_mb, logs_size_mb) VALUES (?, ?, ?)",
-            (ts, db_size_mb, logs_size_mb),
-        )
-        await self._db.commit()
+        async with self._write_lock:
+            await self._db.execute(
+                "INSERT INTO db_snapshots (ts, db_size_mb, logs_size_mb) VALUES (?, ?, ?)",
+                (ts, db_size_mb, logs_size_mb),
+            )
+            await self._db.commit()
+
+    async def cleanup(self, retention_days: int = 30) -> int:
+        """Delete entries older than `retention_days`; returns how many were deleted."""
+        if self._db is None:
+            return 0
+        cutoff = int((time.time() - retention_days * 86400) * 1000)
+        deleted = 0
+        for table in ("onnx_logs", "dissolution_log"):
+            while True:
+                async with self._write_lock:
+                    async with self._db.execute(
+                        f"DELETE FROM {table} WHERE id IN "
+                        f"(SELECT id FROM {table} WHERE ts < ? LIMIT ?)",
+                        (cutoff, _CLEANUP_BATCH),
+                    ) as cur:
+                        count = cur.rowcount
+                    await self._db.commit()
+                deleted += count
+                if count < _CLEANUP_BATCH:
+                    break
+        await self._release_free_pages()
+        if deleted:
+            logger.info(f"LogWriter: {deleted} entries older than {retention_days} days deleted")
+        return deleted
+
+    async def _release_free_pages(self) -> None:
+        """Give the disk space back once more than half of the file is empty."""
+        async with self._write_lock:
+            sizes = []
+            for pragma in ("freelist_count", "page_count"):
+                async with self._db.execute(f"PRAGMA {pragma}") as cur:
+                    sizes.append((await cur.fetchone())[0])
+            if sizes[0] * 2 > sizes[1]:
+                await self._db.execute("VACUUM")
+            async with self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)") as cur:
+                await cur.fetchall()
 
     async def stop(self):
         """Shutdown LogWriter gracefully."""

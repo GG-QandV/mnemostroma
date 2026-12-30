@@ -9,6 +9,8 @@ Importance is derived in priority order:
   5. Default: background
 """
 import re
+import time
+from datetime import datetime, timedelta
 from typing import Any
 
 # ── Structural / language-agnostic precision patterns ───────────────────────
@@ -91,11 +93,19 @@ URGENCY_SIGNALS = {
 
 # ── Deadline date pattern ─────────────────────────────────────────────────────
 DEADLINE_PATTERN = re.compile(
-    r'(?<![v\d.])(\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?)'  # date, not version
-    r'|(\d{4}-\d{2}-\d{2})'                               # ISO date
-    r'|((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2})\b',
+    # 31.12, 31/12/2026: a month of two digits, so not 3.5 or 1/2; not a part of an IP address
+    r'(?<![\w./-])(?P<day>\d{1,2})(?P<sep>[./])(?P<month>\d{2})(?:(?P=sep)(?P<year>\d{4}|\d{2}))?(?![./-]?\w)'
+    r'|(?<![\w-])(?P<iso>\d{4}-\d{2}-\d{2})(?![\d-])'
+    # whole names only: "decision 31" is not a day
+    r'|\b(?P<name>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?'
+    r'|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) (?P<name_day>\d{1,2})\b'
+    r'(?:,? (?P<name_year>\d{4})\b)?',
     re.IGNORECASE
 )
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+# A deadline keeps its record in RAM and in the list of urgent things until it passes, so
+# only near days count. A day without a year is read as its next occurrence.
+_DEADLINE_HORIZON_DAYS = 60
 
 # ── Structural importance: text has code/technical content ────────────────────
 _CODE_PATTERN = re.compile(
@@ -185,7 +195,6 @@ def _has_structural_importance(text: str, precision_items: list) -> bool:
 
 
 def parse_deadline(text: str, level: str) -> int | None:
-    import time
     now = int(time.time())
     if level == "deadline_h":
         return now + 3600
@@ -193,9 +202,30 @@ def parse_deadline(text: str, level: str) -> int | None:
         return now + 86400
     if level == "deadline_w":
         return now + 604800
-    m = DEADLINE_PATTERN.search(text)
-    if m:
-        return now + 86400
+    return None
+
+
+def explicit_deadline(text: str) -> int | None:
+    """End of the first coming day named in the text, or None.
+
+    Today's date does not count: it is nearly always the date of the record itself or of a
+    log line, and a deadline for today is said in words (URGENCY_SIGNALS).
+    """
+    today = datetime.now().date()
+    for m in DEADLINE_PATTERN.finditer(text):
+        try:
+            if m["iso"]:
+                end = datetime.strptime(m["iso"], "%Y-%m-%d")
+            else:
+                month = _MONTHS.index(m["name"][:3].lower()) + 1 if m["name"] else int(m["month"])
+                year = int(m["year"] or m["name_year"] or today.year)
+                end = datetime(year if year > 99 else 2000 + year, month, int(m["name_day"] or m["day"]))
+                if end.date() < today and not (m["year"] or m["name_year"]):
+                    end = end.replace(year=today.year + 1)
+        except ValueError:  # 45.80 is not a day
+            continue
+        if today < end.date() <= today + timedelta(days=_DEADLINE_HORIZON_DAYS):
+            return int(end.replace(hour=23, minute=59, second=59).timestamp())
     return None
 
 
@@ -204,9 +234,9 @@ def detect_urgency(text: str) -> tuple[str, int | None]:
     for level in ("deadline_h", "deadline_d", "deadline_w"):
         if any(sig in t for sig in URGENCY_SIGNALS[level]):
             return level, parse_deadline(text, level)
-    m = DEADLINE_PATTERN.search(text)
-    if m:
-        return "deadline_d", parse_deadline(text, "deadline_d")
+    deadline = explicit_deadline(text)
+    if deadline:
+        return "deadline_d", deadline
     return "none", None
 
 

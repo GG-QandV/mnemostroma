@@ -6,11 +6,6 @@ from typing import Any
 
 from mnemostroma.gateway.config import GatewayConfig
 from mnemostroma.gateway.policy import validate_gateway_config
-from mnemostroma.proxy.models import MitmProxyConfig
-from mnemostroma.proxy.validation import (
-    _MITM_RESERVED_PORTS,
-    validate_mitm_proxy_config,
-)
 
 
 @dataclass(frozen=True)
@@ -306,6 +301,15 @@ class ToolsConfig:
 @dataclass(frozen=True)
 class ProxyConfig:
     inject_tools: bool = True
+    inject_memory: bool = False
+
+
+@dataclass(frozen=True)
+class ClaudeConfig:
+    """What the proxy on port 8767 records of Claude Code."""
+    capture: bool = True
+    exclude_directories: list[str] = field(default_factory=list)
+
 
 @dataclass(frozen=True)
 class PromptConfig:
@@ -347,6 +351,13 @@ class HttpReadConfig:
 
 
 @dataclass(frozen=True)
+class OpencodeConfig:
+    """What the daemon reads from the history of opencode."""
+    capture: bool = True
+    exclude_directories: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class Config:
     resources: ResourcesConfig
     score: ScoreConfig
@@ -379,12 +390,13 @@ class Config:
     prompt: PromptConfig = field(default_factory=PromptConfig)
     watchdog: WatchdogConfig = field(default_factory=WatchdogConfig)
     ui: UiConfig = field(default_factory=UiConfig)
+    opencode: OpencodeConfig = field(default_factory=OpencodeConfig)
+    claude: ClaudeConfig = field(default_factory=ClaudeConfig)
     sse: SseConfig = field(default_factory=SseConfig)
     http: HttpConfig = field(default_factory=HttpConfig)
     http_read: HttpReadConfig = field(default_factory=HttpReadConfig)
     gateway: GatewayConfig | None = None
     manifest: ModelManifest | None = None
-    mitm_proxy: MitmProxyConfig | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Convert config to dictionary for JSON serialization."""
@@ -416,12 +428,6 @@ class Config:
             validate_gateway_config(gateway)
         else:
             gateway = None
-
-        if 'mitm_proxy' in data:
-            mitm_proxy = MitmProxyConfig.from_dict(data['mitm_proxy'])
-            validate_mitm_proxy_config(mitm_proxy, reserved_ports=_MITM_RESERVED_PORTS)
-        else:
-            mitm_proxy = None
 
         return cls(
             resources=ResourcesConfig(**filter_keys(ResourcesConfig, data['resources'])),
@@ -455,6 +461,8 @@ class Config:
             prompt=PromptConfig(**filter_keys(PromptConfig, data['prompt'])) if 'prompt' in data else PromptConfig(),
             watchdog=WatchdogConfig(**filter_keys(WatchdogConfig, data['watchdog'])) if 'watchdog' in data else WatchdogConfig(),
             ui=UiConfig(**filter_keys(UiConfig, data['ui'])) if 'ui' in data else UiConfig(),
+            opencode=OpencodeConfig(**filter_keys(OpencodeConfig, data['opencode'])) if 'opencode' in data else OpencodeConfig(),
+            claude=ClaudeConfig(**filter_keys(ClaudeConfig, data['claude'])) if 'claude' in data else ClaudeConfig(),
             sse=SseConfig(**filter_keys(SseConfig, data['sse'])) if 'sse' in data else SseConfig(),
             http=HttpConfig(**filter_keys(HttpConfig, data['http'])) if 'http' in data else HttpConfig(),
             http_read=HttpReadConfig(**filter_keys(HttpReadConfig, data['http_read'])) if 'http_read' in data else HttpReadConfig(),
@@ -464,5 +472,4 @@ class Config:
                 if (Path(path).parent / "models_manifest.json").exists()
                 else None
             ),
-            mitm_proxy=mitm_proxy,
         )

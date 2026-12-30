@@ -98,7 +98,7 @@ def runs_module(cmd: list[str] | None, module: str) -> bool:
 _SCRIPT_MODULES = tuple(
     f"mnemostroma.integration.{name}" for name in (
         "mcp_stdio_adapter", "mcp_sse_adapter", "mcp_http_adapter", "mcp_oauth_adapter",
-        "http_proxy", "http_read_adapter", "proxy_passthrough",
+        "http_proxy", "http_read_adapter",
     )
 ) + ("mnemostroma.watchdog",)
 _CONSOLE_NAMES = ("mnemostroma", "mnemostroma.exe", "mnemostroma-script.py")

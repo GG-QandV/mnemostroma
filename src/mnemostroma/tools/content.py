@@ -106,7 +106,9 @@ async def content_search(
         logger.error(f"content_search: db error: {e}")
         return []
 
-    # Deduplicate — keep latest version per content_id
+    # Deduplicate — keep latest version per content_id, the nearest in meaning first
+    nearness = {content_id: place for place, content_id in enumerate(candidates)}
+    rows = sorted(rows, key=lambda row: nearness[row[0]])  # stable: versions stay newest first
     seen: set = set()
     results = []
     for row in rows:

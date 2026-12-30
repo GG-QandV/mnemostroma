@@ -11,6 +11,10 @@ from ..core import SystemContext
 
 logger = logging.getLogger("mnemostroma.dissolver")
 
+# Shares of session_window_size. A start loads no more than the first one keeps.
+EVICT_ABOVE = 0.8
+EVICT_DOWN_TO = 0.7
+
 class Dissolver:
     """Memory manager responsible for RAM eviction (eviction).
     
@@ -24,16 +28,16 @@ class Dissolver:
         """Check RAM limits and trigger eviction if necessary.
         
         Rules:
-        1. If session count > window_size * 0.8 -> evict N.
+        1. If session count > window_size * EVICT_ABOVE -> evict N.
         2. If RAM usage (RSS) > soft_limit_mb -> evict N.
         """
         # Rule 1: count-based
         current_count = len(self.ctx.ram_index)
         limit = self.ctx.config.resources.session_window_size
         
-        if current_count > limit * 0.8:
-            n_to_evict = int(current_count - limit * 0.7)
-            await self.evict_n_oldest(n_to_evict)
+        if current_count > limit * EVICT_ABOVE:
+            n_to_evict = int(current_count - limit * EVICT_DOWN_TO)
+            await self.evict_n_oldest(n_to_evict, reason="session_count")
             return  # after count-based eviction, RAM is likely reduced enough for now
 
         # Rule 2: RAM-based (evictable memory only — excludes ONNX model weights)
@@ -52,7 +56,7 @@ class Dissolver:
                 n_to_evict = max(1, int(current_count * 0.10))
                 await self.evict_n_oldest(n_to_evict)
 
-    async def evict_n_oldest(self, n: int):
+    async def evict_n_oldest(self, n: int, reason: str = "ram_soft_limit"):
         """Evict N sessions with the lowest eviction priority.
 
         Priority formula (MEMORY_SPEC_v2 § 7):

@@ -189,7 +189,6 @@ This is not a database with TTL. This is how human memory works.
 | **Tunnel Headless Launch — Path resolution, PID restore, atomic state** | ✅ DONE |
 | **Windows 10/11 Compatibility — Task Scheduler, DPI, tooltip** | ✅ DONE |
 | **SSE + HTTP Adapters embedded in daemon** | ✅ DONE — v2.3.2 |
-| **MITM Proxy Client Scoping (ADR-005)** | ✅ DONE — selective interception, no more `000` |
 
 ---
 
@@ -368,19 +367,6 @@ mnemostroma service install   # Once: daemon, proxy on :8767, watchdog and tray 
 mnemostroma on                # Start them
 mnemo                    # Launch Claude Code through the proxy (falls back to direct if proxy is down)
 ```
-
-### Scoped MITM proxy (ADR-005, client registry)
-
-The MITM proxy on `:8764` intercepts **only** registered hosts (e.g.
-`api.anthropic.com`, `api.deepseek.com`). Any other host that reaches it via a
-global `HTTPS_PROXY` is either tunneled transparently (`passthrough`, the
-default) or rejected with an explicit HTTP 502 (`reject`) — never a bare
-connection reset (`000`).
-
-- Registry + validation: `src/mnemostroma/proxy/` (config section `mitm_proxy`
-  in `~/.mnemostroma/config.json`).
-- Adding a client = a config object in `mitm_proxy.clients[]`, no code changes.
-  See [docs/proxy/adding-a-new-client.md](docs/proxy/adding-a-new-client.md).
 
 ## Updating
 
@@ -770,48 +756,38 @@ Claude Code uses the stdio adapter. Run `mnemostroma setup` first — it prints 
 
 ---
 
-### Claude Code — Passthrough Proxy (Observer for CLI sessions)
+### Claude Code — recorded through a local proxy
 
-To capture Claude Code conversations into memory, run the SSE adapter with the passthrough proxy.
-Requires `mnemostroma[sse]` and `mnemostroma setup` (generates TLS cert + wrapper script).
-
-**Step 1 — Setup (once):**
-
-```bash
-pip install "mnemostroma[sse]"
-mnemostroma setup   # generates TLS cert + ~/.local/bin/mnemo wrapper
-```
-
-**Step 2 — Install the services once (the proxy on :8767 is one of them) and start them:**
+Claude Code, its desktop app and the terminal, reaches Anthropic through the proxy on port 8767. Your messages,
+the answers and the results of tools go to the Observer; of files only the names are kept. Requires
+`mnemostroma[sse]`. The command below was tested on Linux only.
 
 ```bash
-mnemostroma service install
+mnemostroma setup
+mnemostroma service install   # once: the proxy is one of the services
 mnemostroma on
+mnemostroma claude on         # changes the settings of Claude Code; start its sessions anew
 ```
 
-Without services run the proxy yourself: `python -m mnemostroma.integration.http_proxy`.
+`mnemostroma claude off` puts the settings back, `mnemostroma claude status` shows where you are.
 
-**Step 3 — Launch Claude Code via wrapper:**
+- The proxy opens only connections to `api.anthropic.com`, with a certificate that is valid for that one name and
+  trusted by Claude Code alone. Your login passes through its memory and is not stored. Other addresses pass closed.
+- If the proxy goes down, the service `mnemostroma-direct` takes its port after 6 seconds and connects Claude Code
+  straight to Anthropic, still encrypted. **Nothing is recorded until the proxy is back**; you get a notification.
+  If Claude Code loses its connection all the same, run `mnemostroma claude off` and start its sessions anew.
+- Programs started by Claude Code use the proxy too; those that call `api.anthropic.com` themselves have to trust
+  `~/.mnemostroma/certs/claude-ca.pem`.
+- To record one session only, start `mnemo` instead of `claude` and leave `claude on` out.
+- To switch recording off or leave folders out, set `claude.capture` or `claude.exclude_directories`.
 
-**Linux / macOS:**
+---
 
-```bash
-mnemo           # instead of 'claude' — sets proxy env vars automatically
-```
+### opencode (history reader)
 
-> `mnemo` is a wrapper script placed in `~/.local/bin/` by `mnemostroma setup`.
-> It sets `ANTHROPIC_BASE_URL` and `NODE_EXTRA_CA_CERTS` only for that process.
-> If the proxy is not running, Claude Code works normally (direct API, no capture).
-
-**Windows (PowerShell) — no wrapper, set manually:**
-
-```powershell
-$env:ANTHROPIC_BASE_URL = "https://localhost:8767"
-$env:NODE_EXTRA_CA_CERTS = "$env:USERPROFILE\.mnemostroma\certs\passthrough-ca.pem"
-claude
-```
-
-> The proxy forwards all traffic transparently to `api.anthropic.com`. It only intercepts `/v1/messages` responses to extract text and send it to the Observer. Your API key is never stored.
+The daemon records finished exchanges from the history of the local opencode server, by default, without a
+proxy or certificate. To switch it off or exclude folders, set `opencode.capture` or
+`opencode.exclude_directories` (see [UPGRADE.md](UPGRADE.md)).
 
 ---
 

@@ -587,45 +587,19 @@ class OAuthTokenMiddleware:
 
 # ── MCP Server factory ────────────────────────────────────────────────────────
 
-# Keeps strong references to fire-and-forget tasks so GC doesn't kill them.
-_bg_tasks: set[asyncio.Task] = set()
-
-
 class _NotifyingServer(MCPServer):
-    """Advertises tools.listChanged=true and sends list_changed after GET stream is ready."""
+    """Advertises tools.listChanged=true, as clients have seen it so far.
+
+    The notification itself is not sent: every request has a transport of its own
+    (stateless=True), closed by the time a notification could go out. Clients ask for
+    tools/list themselves.
+    """
 
     def create_initialization_options(self, notification_options=None, experimental_capabilities=None):
         return super().create_initialization_options(
             notification_options=NotificationOptions(tools_changed=True),
             experimental_capabilities=experimental_capabilities,
         )
-
-    # SDK silently drops a server-initiated notification if the client's GET/SSE
-    # stream isn't registered yet (no exception, just a debug log) — there is no
-    # readiness callback to await. Sending at two staggered delays instead of one
-    # guess covers slow/fast clients; a duplicate list_changed is harmless (the
-    # client just re-fetches tools/list).
-    _LIST_CHANGED_DELAYS = (0.3, 1.2)
-
-    async def _handle_message(self, message, session, lifespan_context, raise_exceptions=False):
-        from mcp.types import ClientNotification, InitializedNotification
-        await super()._handle_message(message, session, lifespan_context, raise_exceptions)
-        if isinstance(message, ClientNotification) and isinstance(message.root, InitializedNotification):
-            task = asyncio.create_task(self._send_list_changed_staggered(session))
-            _bg_tasks.add(task)
-            task.add_done_callback(_bg_tasks.discard)
-
-    @classmethod
-    async def _send_list_changed_staggered(cls, session):
-        elapsed = 0.0
-        for delay in cls._LIST_CHANGED_DELAYS:
-            await asyncio.sleep(delay - elapsed)
-            elapsed = delay
-            try:
-                await session.send_tool_list_changed()
-                logger.debug("Sent notifications/tools/list_changed (t=+%.1fs)", delay)
-            except Exception as exc:
-                logger.warning("send_tool_list_changed failed (t=+%.1fs): %s", delay, exc)
 
 
 def _make_mcp_server() -> MCPServer:

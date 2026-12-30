@@ -112,7 +112,7 @@ async def ctx_evict(ctx: SystemContext, n: int = 10) -> int:
     if not getattr(ctx, 'dissolver', None):
         return 0
     before = len(ctx.ram_index)
-    await ctx.dissolver.evict_n_oldest(n)
+    await ctx.dissolver.evict_n_oldest(n, reason="manual")
     return before - len(ctx.ram_index)
 
 

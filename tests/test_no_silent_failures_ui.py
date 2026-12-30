@@ -14,10 +14,8 @@ from mnemostroma.cli import commands
 from mnemostroma.gateway.openai_facade import OpenAICompatibleFacade
 from mnemostroma.integration import common
 from mnemostroma.integration import mcp_stdio_adapter
-from mnemostroma.integration import mnemo_mitm_proxy
 from mnemostroma.integration.tunnel.providers.serveo import _load_saved_proc
 from mnemostroma.memory.daemon_metrics import PulseWriter
-from mnemostroma.proxy import tunnel as proxy_tunnel
 from mnemostroma.tools.admin import ctx_pulse
 
 
@@ -199,28 +197,6 @@ async def test_mcp_ipc_call_close_failure_logged_and_stdout_clean(monkeypatch, c
     assert result == 7
     assert "error closing IPC writer" in caplog.text
     assert capsys.readouterr().out == ""
-
-
-# ── mitm / proxy close-quietly (debug cleanup) ────────────────────────
-
-@pytest.mark.asyncio
-async def test_mitm_close_quietly_oserror_logged_debug(caplog):
-    writer = Mock()
-    writer.close = Mock()
-    writer.wait_closed = AsyncMock(side_effect=ConnectionResetError("gone"))
-    with caplog.at_level(logging.DEBUG, logger="mnemostroma.mitm_proxy"):
-        await mnemo_mitm_proxy._close_quietly(writer)
-    assert "error closing writer" in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_proxy_close_quietly_oserror_logged_debug(caplog):
-    writer = Mock()
-    writer.close = Mock()
-    writer.wait_closed = AsyncMock(side_effect=TimeoutError("timed out"))
-    with caplog.at_level(logging.DEBUG, logger="mnemostroma.proxy.tunnel"):
-        await proxy_tunnel._close_quietly(writer)
-    assert "error closing writer" in caplog.text
 
 
 # ── serveo saved pid ──────────────────────────────────────────────────

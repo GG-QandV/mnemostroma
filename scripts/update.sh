@@ -91,6 +91,9 @@ fi
 "$MNEMO_BIN" install-extension || fail "install-extension failed"
 systemctl --user daemon-reload || fail "daemon-reload failed"
 
+# Never stopped by the update: it keeps Claude Code connected meanwhile.
+systemctl --user restart mnemostroma-direct.service || fail "starting the direct line failed"
+
 echo "🚀 Phase 4: Starting enabled units..."
 start_set=()
 for unit in "${ALL_UNITS[@]}"; do

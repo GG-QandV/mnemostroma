@@ -667,51 +667,8 @@ def test_tunnel_start_endpoint_waits_for_url_file(monkeypatch, tmp_path):
     mock_exec.assert_called_once()
 
 
-# ── _NotifyingServer: staggered tools/list_changed after `initialized` ────────
-
-def test_notifying_server_sends_list_changed_at_each_staggered_delay(monkeypatch):
-    """Verify the retry sends exactly once per configured delay, in order — not a single guess."""
-    import asyncio
-    from unittest.mock import AsyncMock
-
-    sleeps = []
-
-    async def instant_sleep(delay):
-        sleeps.append(delay)
-
-    monkeypatch.setattr(asyncio, "sleep", instant_sleep)
-
-    session = AsyncMock()
-    asyncio.run(mcp_oauth_adapter._NotifyingServer._send_list_changed_staggered(session))
-
-    assert session.send_tool_list_changed.await_count == len(mcp_oauth_adapter._NotifyingServer._LIST_CHANGED_DELAYS)
-    # Each iteration sleeps the gap since the previous delay, not the absolute value
-    delays = mcp_oauth_adapter._NotifyingServer._LIST_CHANGED_DELAYS
-    expected_gaps = [delays[0]] + [b - a for a, b in zip(delays, delays[1:])]
-    assert sleeps == expected_gaps
-
-
-def test_notifying_server_list_changed_retry_survives_early_send_failure(monkeypatch):
-    """If the first send lands before the GET stream is registered (silently dropped or
-    raising), the later retry must still fire — a single attempt would leave the client
-    waiting forever for a notification that never arrives."""
-    import asyncio
-    from unittest.mock import AsyncMock
-
-    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
-
-    session = AsyncMock()
-    session.send_tool_list_changed.side_effect = [RuntimeError("GET stream not registered yet"), None]
-
-    asyncio.run(mcp_oauth_adapter._NotifyingServer._send_list_changed_staggered(session))
-
-    assert session.send_tool_list_changed.await_count == 2
-
-
 def test_duplicate_tools_list_requests_are_idempotent():
-    """Backs the 'duplicate list_changed is harmless' claim: a client that reacts to both
-    staggered notifications by re-fetching tools/list gets identical results each time,
-    with no side effects or state growth on the server side."""
+    """A client may ask for tools/list again and gets the same, with no side effects."""
     import asyncio
     from mcp import types
 

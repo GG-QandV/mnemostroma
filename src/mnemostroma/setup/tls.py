@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
-"""Generate self-signed CA + server cert for proxy_passthrough TLS.
+"""Generate self-signed CA + server cert for clients that use port 8767 as a server.
 
 Called once during `mnemostroma setup`. Requires `cryptography` package
 (available when mnemostroma[sse] is installed).

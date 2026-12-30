@@ -17,6 +17,7 @@ _AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
 # In start order: the watchdog goes last, and stops first, or it would revive the others.
 _SERVICES = {
     "daemon": ["mnemostroma", "run"],
+    "direct": ["mnemostroma.integration.direct_line"],
     "proxy": ["mnemostroma.integration.http_proxy"],
     "watchdog": ["mnemostroma.watchdog"],
 }
@@ -180,10 +181,10 @@ def start() -> bool:
     return all([_run("schtasks", "/Run", "/TN", _task(name)).returncode == 0 for name in _SERVICES])
 
 
-def stop_helpers() -> bool:
-    """Stop everything but the daemon."""
+def stop_helpers(kept: tuple[str, ...] = ()) -> bool:
+    """Stop everything but the daemon and ``kept``."""
     stop = _stop_agent if sys.platform == "darwin" else _stop_task
-    return all([stop(name) for name in reversed(_SERVICES) if name != "daemon"])
+    return all([stop(name) for name in reversed(_SERVICES) if name not in ("daemon", *kept)])
 
 
 def stop_daemon() -> bool:

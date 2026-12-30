@@ -63,21 +63,6 @@ class TestSseConfig(unittest.TestCase):
 
 # ── mcp_sse_adapter — signal handlers ─────────────────────────────────
 
-class _NoBindServer:
-    """Stand-in for asyncio.Server: the mitm-proxy fallback path inside sse_run
-    must not bind a real socket in unit tests (port 8764 may be owned by a
-    live daemon on a dev machine)."""
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        return False
-
-    async def serve_forever(self):
-        return None
-
-
 class TestSseAdapterSignalHandlers(unittest.IsolatedAsyncioTestCase):
 
     async def test_embedded_mode_no_signal_handlers(self):
@@ -97,8 +82,7 @@ class TestSseAdapterSignalHandlers(unittest.IsolatedAsyncioTestCase):
 
         with patch("uvicorn.Server", side_effect=FakeServer), \
              patch("uvicorn.Config", side_effect=lambda app, **kw: MagicMock(**kw)), \
-             patch("mnemostroma.integration.mcp_sse_adapter.is_port_in_use", return_value=True), \
-             patch("asyncio.start_server", new=AsyncMock(return_value=_NoBindServer())):
+             patch("mnemostroma.integration.mcp_sse_adapter.is_port_in_use", return_value=True):
             from mnemostroma.integration.mcp_sse_adapter import run as sse_run
             conductor = MagicMock()
             conductor.dispatch = AsyncMock(return_value=None)
@@ -125,8 +109,7 @@ class TestSseAdapterSignalHandlers(unittest.IsolatedAsyncioTestCase):
 
         with patch("uvicorn.Server", side_effect=FakeServer), \
              patch("uvicorn.Config", side_effect=lambda app, **kw: MagicMock(**kw)), \
-             patch("mnemostroma.integration.mcp_sse_adapter.is_port_in_use", return_value=True), \
-             patch("asyncio.start_server", new=AsyncMock(return_value=_NoBindServer())):
+             patch("mnemostroma.integration.mcp_sse_adapter.is_port_in_use", return_value=True):
             from mnemostroma.integration.mcp_sse_adapter import run as sse_run
             await sse_run(conductor=None, port=8765, port_ext=None)
 
@@ -317,12 +300,14 @@ class TestWatchdogSSEHealth(unittest.IsolatedAsyncioTestCase):
         warned = {"n": 0}
 
         with patch.object(watchdog, "_sse_healthy", return_value=False), \
+             patch.object(watchdog, "_READY_FILE", Path(__file__)), \
+             patch.object(watchdog, "_check_daemon"), \
              patch.object(watchdog, "_heartbeat_ok", return_value=True), \
              patch.object(watchdog, "_proxy_healthy", return_value=True), \
              patch.object(watchdog, "_kill_all_daemon_instances", return_value=0), \
              patch.object(watchdog, "_read_daemon_pid", return_value=1), \
              patch.object(watchdog.logger, "warning",
-                          side_effect=lambda msg, *a, **kw: warned.__setitem__("n", warned["n"] + 1)), \
+                          side_effect=lambda msg, *a, **kw: warned.__setitem__("n", warned["n"] + ("SSE" in msg))), \
              patch.object(watchdog, "Config") as MockConfig:
 
             mock_cfg = MagicMock()
@@ -349,6 +334,8 @@ class TestWatchdogSSEHealth(unittest.IsolatedAsyncioTestCase):
                 sse_warnings.append(msg)
 
         with patch.object(watchdog, "_sse_healthy", return_value=True), \
+             patch.object(watchdog, "_READY_FILE", Path(__file__)), \
+             patch.object(watchdog, "_check_daemon"), \
              patch.object(watchdog, "_heartbeat_ok", return_value=True), \
              patch.object(watchdog, "_proxy_healthy", return_value=True), \
              patch.object(watchdog, "_kill_all_daemon_instances", return_value=0), \

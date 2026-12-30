@@ -51,7 +51,7 @@ def test_explicit_budget_survives_filter_keys():
 def test_validate_uses_real_budget(caplog):
     from mnemostroma.conductor import Conductor
 
-    cfg = SimpleNamespace(resources=_make_resources(ram_budget_mb=1050.0))
+    cfg = SimpleNamespace(resources=_make_resources(ram_budget_mb=1050.0, session_window_size=1000))
     with caplog.at_level(logging.WARNING, logger="mnemostroma.conductor"):
         Conductor.__new__(Conductor)._validate_resource_config(cfg)
     assert "1050" in caplog.text
@@ -61,7 +61,16 @@ def test_validate_uses_real_budget(caplog):
 def test_validate_default_budget_still_750(caplog):
     from mnemostroma.conductor import Conductor
 
-    cfg = SimpleNamespace(resources=_make_resources())
+    cfg = SimpleNamespace(resources=_make_resources(session_window_size=1000))
     with caplog.at_level(logging.WARNING, logger="mnemostroma.conductor"):
         Conductor.__new__(Conductor)._validate_resource_config(cfg)
     assert "750" in caplog.text
+
+
+def test_small_window_is_no_reason_for_a_warning(caplog):
+    from mnemostroma.conductor import Conductor
+
+    cfg = SimpleNamespace(resources=_make_resources(ram_budget_mb=1050.0))
+    with caplog.at_level(logging.WARNING, logger="mnemostroma.conductor"):
+        Conductor.__new__(Conductor)._validate_resource_config(cfg)
+    assert caplog.text == ""

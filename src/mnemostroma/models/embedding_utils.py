@@ -257,8 +257,9 @@ async def aencode_chunks(
 
 
 # A paste of a whole file can be arbitrarily long, and every chunk costs one encoder
-# pass in the observer's hot path. The cap bounds that work.
-MAX_CHUNKS_PER_SESSION = 32
+# pass in the observer's hot path. The cap bounds that work. 32 was too low: ordinary
+# long exchanges of 28-30 thousand Cyrillic characters make 35-38 chunks.
+MAX_CHUNKS_PER_SESSION = 64
 
 
 async def embed_session_text(

@@ -7,6 +7,7 @@ Self-hosted systemd user units for Mnemostroma daemon.
 - **mnemostroma-daemon.service** — Main daemon process (Observer + Memory + Storage)
 - **mnemostroma-sse.service** — SSE Adapter (MCP + Observe + Passthrough Proxy ports 8765-8767)
 - **mnemostroma-proxy.service** — HTTP Proxy (legacy, deprecated in favor of sse)
+- **mnemostroma-direct.service** — Keeps Claude Code connected (not recorded) while the proxy is down
 - **mnemostroma-watchdog.service** — Health monitor
 - **install.sh** — Setup script (copies units and enables them)
 

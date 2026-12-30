@@ -12,6 +12,7 @@ from mnemostroma.tools import cleanup
 
 SLEEPER = "import time\ntime.sleep(30)\n"
 
+LINE = ["-m", "mnemostroma.integration.direct_line"]
 OURS = {
     "daemon": ["-m", "mnemostroma", "run"],
     "adapter": ["-m", "mnemostroma.integration.mcp_stdio_adapter"],
@@ -32,7 +33,7 @@ def spawn(tmp_path):
     files = [
         "mnemostroma/__init__.py", "mnemostroma/__main__.py",
         "mnemostroma/integration/__init__.py", "mnemostroma/integration/mcp_stdio_adapter.py",
-        "mnemostroma/tools/__init__.py", "mnemostroma/tools/tray_pyqt.py",
+        "mnemostroma/integration/direct_line.py", "mnemostroma/tools/__init__.py", "mnemostroma/tools/tray_pyqt.py",
         "bin/mnemostroma", "context-manager/mcp/server.js", "perplexity-mcp", "editor.py",
     ]
     for name in files:
@@ -95,6 +96,7 @@ def _run(monkeypatch, children, systemctl, **kw):
 def test_only_our_processes_of_our_home_are_killed(spawn, monkeypatch, tmp_path):
     ours = {name: spawn(args) for name, args in OURS.items()}
     spared = {name: spawn(args) for name, args in FOREIGN.items()}
+    spared["direct line"] = spawn(LINE)  # Claude Code is connected through it meanwhile
     spared["other-home"] = spawn(OURS["daemon"], home=tmp_path / "other")
 
     _run(monkeypatch, [*ours.values(), *spared.values()], FakeSystemctl(), restart_services=False)

@@ -406,13 +406,14 @@ def test_conflict_check_still_sees_ram_neighbour_behind_disk_ones():
     ram_sb = ctx.ram_index["ram0"]
     ram_sb.created_at = int(time.time()) - DAY
     ram_sb.content_full = "postgresql chosen as primary storage database"
-    ram_sb.tags = ["database"]
+    ram_sb.tags = ["decision:postgresql for the storage"]
     new_sb = brief(
         "new", vec(1, 0, 0, 0), importance="critical",
         text="mongodb selected instead for persistence",
         content_full="mongodb selected instead for persistence",
-        tags=("database",),
+        tags=("decision:mongodb for the storage",),
     )
+    ctx.models = SimpleNamespace(embedder=SimpleNamespace(encode=lambda text: np.ones(4)))
 
     assert check_conflict(new_sb, ctx) is True
     assert new_sb.conflict_flag and ram_sb.conflict_flag

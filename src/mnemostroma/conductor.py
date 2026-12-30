@@ -31,6 +31,7 @@ _SESS_DIAG_KEY_ = ""  # watermark anchor — injected per-tester by issue_build.
 _HEARTBEAT_FILE     = Path.home() / ".mnemostroma" / "daemon.heartbeat"
 _HEARTBEAT_INTERVAL = 1.0   # seconds
 _LOOP_DRIFT_LIMIT   = 5.0   # seconds — loop_monitor threshold
+_OBSERVE_TIMEOUT    = 60.0  # seconds — one exchange must not hold up the ones behind it
 
 from .config import Config
 from .core import ModelRegistry, SystemContext
@@ -40,8 +41,9 @@ from .feedback.implicit import ImplicitFeedbackTracker
 from .integration.proxy import ConductorProxy, MemoryBlock
 from .memory.consolidation import ConsolidationWorker
 from .memory.daemon_metrics import PulseWriter, StatusWriter
-from .memory.dissolver import Dissolver
+from .memory.dissolver import EVICT_ABOVE, Dissolver
 from .memory.hnsw import init_content_index, init_session_index
+from .memory.session_index import urgency_item
 from .storage.content_manager import ContentManager
 from .storage.log_writer import LogWriter
 from .storage.persistence import PersistenceLayer
@@ -69,11 +71,13 @@ class Conductor:
         self._sse_task: asyncio.Task | None = None
         self._http_task: asyncio.Task | None = None
         self._http_read_task: asyncio.Task | None = None
+        self._opencode: Any = None  # OpencodeReader, if capture is on
         self._loops: list[asyncio.Task] = []  # endless background loops, cancelled in stop()
         self._pulse_writer: PulseWriter | None = None
         self.db_manager: DatabaseManager | None = None
         self._status_writer: StatusWriter | None = None
         self._backup_worker: Any | None = None
+        self._started_at: float | None = None  # monotonic
         self._stopping: bool = False
         self._stopped: bool = False
         self._observer_tasks: set[asyncio.Task] = set()
@@ -97,6 +101,7 @@ class Conductor:
         Returns:
             SystemContext: Fully initialized global context.
         """
+        self._started_at = _time.monotonic()
         install_recent_problems()
         logger.info("Starting Mnemostroma Conductor...")
         self._start_heartbeat_thread()
@@ -311,10 +316,10 @@ class Conductor:
         """Reconstruct matrix search index and RAM maps from SQLite (Cold Bootstrap)."""
         logger.info("Starting index hydration from SQLite...")
 
-        # 1. Hydrate Metadata (ram_index) — capped, spec dissolver §9
+        # 1. Hydrate Metadata (ram_index) — capped at what the dissolver would keep
         window = ctx.config.resources.session_window_size
         hyd_limit = getattr(ctx.config.resources, "hydration_session_limit", 500)
-        effective_limit = min(hyd_limit, window)
+        effective_limit = min(hyd_limit, int(window * EVICT_ABOVE))
 
         briefs = await ctx.persistence.get_all_session_briefs(limit=effective_limit)
         for sb in briefs:
@@ -322,6 +327,13 @@ class Conductor:
 
         logger.info(f"ram_index hydration: {len(briefs)} sessions loaded "
                     f"(limit={effective_limit}, window={window})")
+
+        # 1b. Urgent things (dissolver §11): live deadlines are loaded among the first
+        now = _time.time()
+        for sb in briefs:
+            if (sb.deadline_ts or 0) > now and not sb.urgency_expired and (item := urgency_item(sb, now)):
+                ctx.urgency_index[sb.session_id] = item
+        logger.info(f"Urgent list restored: {len(ctx.urgency_index)} live deadlines")
 
         # 2. Hydrate session matrix
         model_def = ctx.config.manifest.active_models.get("session_embedder") if ctx.config.manifest else None
@@ -349,14 +361,13 @@ class Conductor:
 
         chunks_loaded = 0
         for sid, _chunk_index, vec in chunk_rows:
-            if sid not in ctx.ram_index:
-                # The session did not make it into the window; its chunks would be
-                # vectors pointing at a brief that is not in RAM.
-                continue
+            if sid not in ctx.sid_to_id:
+                continue  # no summary vector: the session is not in the index
             chunk_label = ctx.allocate_chunk_label(sid)
             vectors.append(vec.astype('float32'))
             labels.append(chunk_label)
-            ctx.ram_index[sid].chunk_vectors.append(vec)
+            if sid in ctx.ram_index:  # for the others search reads the brief from disk
+                ctx.ram_index[sid].chunk_vectors.append(vec)
             chunks_loaded += 1
 
         if vectors:
@@ -436,7 +447,7 @@ class Conductor:
         except Exception as e:
             logger.warning(f"Reranker warmup failed: {e}")
 
-    async def stop(self):
+    async def stop(self, reason: str = "api_call"):
         """Shutdown the system and save state. Safe to call more than once."""
         if self._stopped:
             return
@@ -456,7 +467,6 @@ class Conductor:
                 except (asyncio.CancelledError, asyncio.TimeoutError):
                     pass
         # F-1: conductor.shutdown telemetry — fired before teardown sequence
-        import time as _t_stop
         try:
             import os as _ps_os
 
@@ -548,6 +558,35 @@ class Conductor:
         task.add_done_callback(self._observer_tasks.discard)
         return task
 
+    def start_readers(self) -> None:
+        """Read the history of opencode.
+
+        Only the daemon calls this: another conductor, with its own database, would move
+        the mark of the daemon and the exchanges would never reach its memory.
+        """
+        options = self.ctx.config.opencode
+        if options.capture:
+            from mnemostroma.integration.opencode_reader import OpencodeReader
+            self._opencode = OpencodeReader(
+                self.observe_and_store, _HEARTBEAT_FILE.with_name("opencode_reader.json"),
+                exclude=options.exclude_directories,
+            )
+            self._loops.append(spawn(self._opencode.run(), "opencode_reader"))
+
+    async def observe_and_store(self, session_id: str, text: str, **fields: Any) -> None:
+        """Observe and return once the result is on disk: the caller may then forget its copy.
+
+        Raises what the observer raised, or TimeoutError. Repeating the same exchange is
+        safe, the record is keyed by the session id.
+        """
+        if fields.get("role") == "tool":
+            from mnemostroma.observer.tool_results import store_tool_result
+            await asyncio.wait_for(store_tool_result(self.ctx, session_id, text), _OBSERVE_TIMEOUT)
+        else:
+            task = await self.observe(session_id, text, **fields)
+            await asyncio.wait_for(task, _OBSERVE_TIMEOUT)
+        await self.ctx.persistence.flush()
+
     async def observe_user(self, text: str) -> None:
         """Store the user's last message for same-turn signal detection.
 
@@ -614,13 +653,13 @@ class Conductor:
                         await self.ctx.persistence.outbox_mark(row["id"], "failed")
                         continue
                     try:
-                        await self.observe(
-                            row["session_id"], row["text"],
-                            project_id=row.get("project_id"),
+                        await self.observe_and_store(
+                            row["session_id"], row["text"], role=row["role"],
+                            project_id=row["project_id"], observed_at=row["observed_at"],
                         )
                         await self.ctx.persistence.outbox_mark(row["id"], "done")
                     except Exception as e:
-                        logger.warning(f"Outbox retry {row['id']}: {e}")
+                        logger.warning(f"Outbox retry {row['id']}: {e!r}")
                         await self.ctx.persistence.outbox_mark(
                             row["id"], "pending", retry=row["retry"] + 1
                         )
@@ -646,7 +685,10 @@ class Conductor:
         if name == "daemon_status":  # internal: the tray
             errors, warnings = recent_problems.count()
             idle = _time.monotonic() - self._last_activity if self._last_activity else None
-            return {"idle_sec": idle, "errors": errors, "warnings": warnings}
+            return {
+                "idle_sec": idle, "errors": errors, "warnings": warnings,
+                "opencode": self._opencode.status() if self._opencode else None,
+            }
         if name != "ctx_active":  # the health probes use it
             self._last_activity = _time.monotonic()
 
@@ -761,7 +803,8 @@ class Conductor:
         # PROXY ROUTES
         if name == "outbox_put":
             row_id = await ctx.persistence.outbox_put(
-                args["session_id"], args["text"], args.get("project_id")
+                args["session_id"], args["text"], args.get("project_id"),
+                role=args.get("role"), observed_at=args.get("observed_at"),
             )
             return {"queued": True, "id": row_id}
         if name == "inject":
@@ -811,8 +854,8 @@ class Conductor:
     def _validate_resource_config(self, config: Config):
         """Validate resource parameters against hardware/budget constraints.
         
-        Logs WARNING if session_window_size is likely to exceed or underutilize 
-        the allocated ram_budget_mb.
+        Logs WARNING if session_window_size is likely to exceed the allocated
+        ram_budget_mb. A small window is no problem: 1000 briefs take about 2 MB.
         """
         try:
             res = config.resources
@@ -821,18 +864,11 @@ class Conductor:
             
             # Heuristic: ~1.5 MB per hot session (embedding + overhead)
             max_rec = int(budget / 1.5)
-            # Heuristic: minimum 30% utilization
-            min_rec = int(budget / 3.0)
             
             if window > max_rec:
                 logger.warning(
                     f"config: session_window_size={window} exceeds estimated capacity "
                     f"for {budget}MB budget (recommended ≤{max_rec})"
-                )
-            elif window < min_rec:
-                logger.warning(
-                    f"config: session_window_size={window} underutilizes estimated capacity "
-                    f"for {budget}MB budget (recommended ≥{min_rec})"
                 )
         except Exception as e:
             logger.debug(f"Config validation skipped: {e}")

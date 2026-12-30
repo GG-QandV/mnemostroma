@@ -7,14 +7,16 @@ Separated into 2 phases:
 """
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import signal
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
-from mnemostroma.config import Config
+from mnemostroma.config import Config, HttpConfig, SseConfig
 from mnemostroma.ipc_channel import channel_exists, open_channel
 
 logger = logging.getLogger("mnemostroma.watchdog")
@@ -24,6 +26,7 @@ _HEARTBEAT_FILE = _MNEMO_DIR / "daemon.heartbeat"
 _SOCKET_PATH    = _MNEMO_DIR / "daemon.sock"
 _PID_DAEMON     = _MNEMO_DIR / "daemon.pid"
 _PID_PROXY      = _MNEMO_DIR / "proxy.pid"
+_READY_FILE     = _MNEMO_DIR / "daemon.ready"  # there from the bind of the socket to the stop
 _CONFIG_PATH    = _MNEMO_DIR / "config.json"
 
 # Default fallback values (will be overwritten by config.json)
@@ -71,11 +74,42 @@ async def _socket_responsive() -> bool:
         return False
 
 
-async def _sse_healthy(timeout: int = 2) -> bool:
-    """TCP connect check — embedded SSE server (port 8765)."""
+async def _daemon_ready() -> bool:
+    """The heartbeat alone may be the last one of a daemon that is already gone."""
+    return _READY_FILE.exists() and _heartbeat_ok(20) and await _socket_responsive()
+
+
+async def _daemon_answers(timeout: float = 5.0) -> bool:
+    """Any reply counts: it takes a running event loop, while the heartbeat has its own thread."""
+    async def ask() -> bool:
+        reader, writer = await open_channel(_SOCKET_PATH)
+        try:
+            writer.write(json.dumps({"id": 1, "tool": "daemon_status", "args": {}}).encode() + b"\n")
+            await writer.drain()
+            return bool(await reader.readline())
+        finally:
+            writer.close()
+
+    try:
+        return await asyncio.wait_for(ask(), timeout)
+    except (OSError, ValueError, TimeoutError):
+        return False
+
+
+async def _sse_healthy(timeout: int = 2, port: int = 8765) -> bool:
+    """TCP connect check — embedded SSE server."""
+    return await _port_open(port, timeout)
+
+
+async def _http_healthy(timeout: int = 2, port: int = 8768) -> bool:
+    """TCP connect check — embedded MCP HTTP server."""
+    return await _port_open(port, timeout)
+
+
+async def _port_open(port: int, timeout: int) -> bool:
     try:
         _, writer = await asyncio.wait_for(
-            asyncio.open_connection("127.0.0.1", 8765),
+            asyncio.open_connection("127.0.0.1", port),
             timeout=timeout,
         )
         writer.close()
@@ -86,7 +120,7 @@ async def _sse_healthy(timeout: int = 2) -> bool:
 
 
 async def _proxy_healthy(timeout: int, port: int = 8767) -> bool:
-    """HTTPS GET /health — 200 и {"status":"ok"}.
+    """GET /health — 200 и {"status":"ok"}; без сертификата прокси отвечает по HTTP.
 
     TCP-connect недостаточно: слушающий сокет переживает зависшее приложение
     и даёт ложное «proxy checks ok».
@@ -98,10 +132,16 @@ async def _proxy_healthy(timeout: int, port: int = 8767) -> bool:
     ctx.verify_mode = _ssl.CERT_NONE
     writer = None
     try:
-        reader, writer = await asyncio.wait_for(
-            asyncio.open_connection("127.0.0.1", port, ssl=ctx),
-            timeout=timeout,
-        )
+        try:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection("127.0.0.1", port, ssl=ctx),
+                timeout=timeout,
+            )
+        except _ssl.SSLError:
+            reader, writer = await asyncio.wait_for(
+                asyncio.open_connection("127.0.0.1", port),
+                timeout=timeout,
+            )
         writer.write(
             b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
         )
@@ -216,19 +256,58 @@ _STALE_KILL_STRIKES = 3
 _stale_streak = 0
 
 
-def _daemon_http_alive(timeout: float = 5.0) -> bool:
+def _daemon_http_alive(timeout: float = 5.0, any_status: bool = False) -> bool:
     """Настоящая проверка живости: HTTP 200 от read-сервера (8762).
 
     В отличие от голого коннекта, ответ требует живого event loop демона.
     Блокирующий вызов до `timeout` секунд — для watchdog-каденса приемлемо.
+    ``any_status``: an error page is an answer too, the event loop runs.
     """
     try:
         with urllib.request.urlopen(
             "http://127.0.0.1:8762/health", timeout=timeout
         ) as r:
             return r.status == 200
+    except urllib.error.HTTPError:
+        return any_status
     except Exception:
         return False
+
+
+def _kill_daemon() -> None:
+    _kill(_PID_DAEMON, _SIGKILL)
+    _kill_all_daemon_instances()
+    _clean_socket()
+
+
+# At 15 s between the checks and up to 5 s for an answer: 2 to 3 minutes of silence.
+_SILENT_KILL_STRIKES = 8
+_silent_streak = 0
+_answered_pid: int | None = None  # the daemon that has answered; one still loading has not
+
+
+async def _check_event_loop() -> None:
+    """A stuck event loop does not stop the heartbeat, so ask the daemon something."""
+    global _silent_streak, _answered_pid
+    pid = _read_daemon_pid()
+    if await _daemon_answers():
+        _answered_pid, _silent_streak = pid, 0
+        return
+    if pid is None or pid != _answered_pid:
+        _silent_streak = 0
+        return
+    _silent_streak += 1
+    if _silent_streak < _SILENT_KILL_STRIKES:
+        logger.warning(
+            f"Daemon does not answer ({_silent_streak}/{_SILENT_KILL_STRIKES}), heartbeat ok — NOT killing yet"
+        )
+        return
+    _silent_streak = 0
+    if await asyncio.to_thread(_daemon_http_alive, any_status=True):
+        logger.warning("Daemon HANG-averted: no answer over IPC, but HTTP answers")
+        return
+    logger.error(f"Daemon HANG confirmed (heartbeat ok, no answer ×{_SILENT_KILL_STRIKES}) → SIGKILL")
+    _kill_daemon()
 
 
 async def _check_daemon(hb_timeout: int) -> None:  # PATCH-WD-2026-05-17
@@ -236,6 +315,7 @@ async def _check_daemon(hb_timeout: int) -> None:  # PATCH-WD-2026-05-17
     hb_ok = _heartbeat_ok(hb_timeout)
     if hb_ok:
         _stale_streak = 0
+        await _check_event_loop()
         return
 
     # Heartbeat просрочен или файла нет — проверяем сокет независимо
@@ -244,9 +324,7 @@ async def _check_daemon(hb_timeout: int) -> None:  # PATCH-WD-2026-05-17
     if not sock_ok:
         # Нет ни heartbeat ни сокета — полная недоступность
         logger.error("Daemon UNRESPONSIVE (no heartbeat + no socket) → SIGKILL")
-        _kill(_PID_DAEMON, _SIGKILL)
-        _kill_all_daemon_instances()
-        _clean_socket()
+        _kill_daemon()
         _stale_streak = 0
     elif _HEARTBEAT_FILE.exists():
         # Сокет отвечает, но heartbeat stale — возможно hang, возможно hiccup.
@@ -268,9 +346,7 @@ async def _check_daemon(hb_timeout: int) -> None:  # PATCH-WD-2026-05-17
             f"Daemon HANG confirmed (socket ok, heartbeat stale "
             f">{hb_timeout}s ×{_stale_streak}, HTTP dead) → SIGKILL"
         )
-        _kill(_PID_DAEMON, _SIGKILL)
-        _kill_all_daemon_instances()
-        _clean_socket()
+        _kill_daemon()
         _stale_streak = 0
     else:
         # Сокет жив, heartbeat файла нет — аномалия, daemon жив но не пишет heartbeat
@@ -393,6 +469,7 @@ async def run() -> None:
         startup_failsafe = config.watchdog.startup_failsafe_sec
         proxy_timeout = getattr(config.watchdog, "proxy_timeout_sec", PROXY_TIMEOUT)  # PATCH-WD-2026-05-17
         adapter_stale_threshold = config.watchdog.adapter_stale_threshold_sec
+        sse, http = config.sse, config.http
     except Exception as e:
         logger.warning(f"Failed to load config, using defaults: {e}")
         hb_timeout = HEARTBEAT_TIMEOUT
@@ -400,6 +477,7 @@ async def run() -> None:
         startup_failsafe = STARTUP_FAILSAFE
         proxy_timeout = PROXY_TIMEOUT  # PATCH-WD-2026-05-17
         adapter_stale_threshold = 20
+        sse, http = SseConfig(), HttpConfig()
 
     logger.info(
         f"Watchdog started: check every {check_int}s, "
@@ -413,7 +491,7 @@ async def run() -> None:
     phase1_ok = False
     while True:
         elapsed = time.time() - start_boot
-        d_ok = _heartbeat_ok(20)
+        d_ok = await _daemon_ready()
         p_ok = await _proxy_healthy(2)
 
         if d_ok and p_ok:
@@ -435,6 +513,10 @@ async def run() -> None:
                     f"Heartbeat absent but socket alive after {elapsed:.0f}s "
                     f"— entering Phase 2 with grace period"
                 )
+                phase1_ok = True
+                break
+            elif _heartbeat_ok(20):
+                logger.warning(f"Daemon still loading after {elapsed:.0f}s — entering Phase 2, NOT killing")
                 phase1_ok = True
                 break
             else:
@@ -469,9 +551,12 @@ async def run() -> None:
 
         _check_stale_adapters(adapter_stale_threshold)
 
-        # Embedded SSE health — warn only, do not kill daemon
-        if not await _sse_healthy():
-            logger.warning("Embedded SSE server not responding on port 8765 — daemon alive but SSE task may have crashed")
+        # Embedded servers — warn only, do not kill daemon. They start with the socket.
+        if _READY_FILE.exists():
+            if sse.autostart and not await _sse_healthy(port=sse.port):
+                logger.warning(f"Embedded SSE server not responding on port {sse.port} — daemon alive but SSE task may have crashed")
+            if http.autostart and not await _http_healthy(port=http.port):
+                logger.warning(f"Embedded HTTP server not responding on port {http.port} — daemon alive but HTTP task may have crashed")
         _notify_systemd()
         await asyncio.sleep(check_int)
 
