@@ -432,14 +432,15 @@ class DatabaseManager:
         
         return results
 
-    async def get_all_session_briefs(self, limit: int | None = None) -> list[Any]:
+    async def get_all_session_briefs(self, limit: int | None = None, principles: int = 40) -> list[Any]:
         """Retrieve session metadata for ram_index hydration.
 
         Args:
             limit: Max sessions to load (hydration cap). None = all (legacy).
-                   What must always be in RAM comes first (principle, live deadline:
+                   What must always be in RAM comes first (newest principles, live deadline:
                    dissolver_specification_v1.3 §6), then importance and created_at,
                    which approximate Score at bootstrap (§11).
+            principles: How many of the newest principles come first; the others count as important.
 
         Returns:
             List of SessionBrief objects.
@@ -450,15 +451,16 @@ class DatabaseManager:
             sql = f"""SELECT {_BRIEF_COLUMNS} FROM sessions
                       ORDER BY
                         CASE
-                          WHEN importance = 'principle' THEN 5
+                          WHEN session_id IN (SELECT session_id FROM sessions WHERE importance = 'principle'
+                                              ORDER BY created_at DESC LIMIT ?) THEN 5
                           WHEN deadline_ts > CAST(strftime('%s', 'now') AS INTEGER)
                                AND NOT COALESCE(urgency_expired, 0) THEN 4
                           WHEN importance = 'critical'  THEN 3
-                          WHEN importance = 'important' THEN 2
+                          WHEN importance IN ('important', 'principle') THEN 2
                           ELSE 1
                         END DESC,
                         created_at DESC"""
-            params: list = []
+            params: list = [principles]
             if limit is not None:
                 sql += " LIMIT ?"
                 params.append(limit)

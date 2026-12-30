@@ -177,9 +177,9 @@ class PersistenceLayer:
     # Hydration reads — startup only (WorkingMemory bootstrap)
     # ------------------------------------------------------------------
 
-    async def get_all_session_briefs(self, limit: int | None = None) -> list[Any]:
+    async def get_all_session_briefs(self, limit: int | None = None, principles: int = 40) -> list[Any]:
         """Load session metadata for ram_index hydration (capped)."""
-        return await self._db.get_all_session_briefs(limit=limit)
+        return await self._db.get_all_session_briefs(limit=limit, principles=principles)
 
     async def get_all_embeddings(self, expected_dim: int) -> list[Any]:
         """Load all session embeddings for MatrixSearch hydration."""

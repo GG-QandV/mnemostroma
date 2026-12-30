@@ -13,7 +13,10 @@ from mnemostroma.cli import commands
 from mnemostroma.config import Config
 from mnemostroma.core import SystemContext
 from mnemostroma.observer.pipeline import observer_pipeline
-from mnemostroma.observer.principles import words_of_user
+from mnemostroma.memory.dissolver import can_evict
+from mnemostroma.observer import principles
+from mnemostroma.observer.principles import learn_rules, words_of_user
+from mnemostroma.observer.rule_examples import NOT_RULES, RULES
 from mnemostroma.observer.steps.base import IOEvent
 
 CONFIG = Config.load(Path(__file__).resolve().parents[1] / "config.json")
@@ -26,13 +29,14 @@ VECTORS = {"principle": np.array([1.0, 0.0], dtype=np.float32), "fact": np.array
 def ctx():
     models = MagicMock(reranker=None, content_embedder=None, ner=None)
 
-    async def encode(text):  # one mention of the word makes the text a principle; so does silence
-        return VECTORS["principle" if "principle" in text or not text else "fact"]
+    async def encode(text):  # to this embedder only a sentence with nothing but the rule sounds like one
+        return VECTORS["principle" if "principle" in text and "\n" not in text and "?" not in text or not text else "fact"]
     models.embedder = SimpleNamespace(aencode=encode, tokenizer=None, dim=2)
     return SystemContext(
         config=CONFIG, ram_index={}, session_index=MagicMock(get_current_count=MagicMock(return_value=0)), content_index=None, db=None,
         models=models, urgency_index={}, metrics={}, id_to_sid={}, sid_to_id={}, log_writer=None, content=None, dissolver=None,
         persistence=MagicMock(save_anchor=AsyncMock(), insert_session_steps=AsyncMock()), anchor_vectors=VECTORS,
+        rule_weights=(np.array([1.0, 0.0]), 0.0),
     )
 
 
@@ -44,47 +48,97 @@ async def importance(ctx, text, sid="s1", **kw):
     (f"[user]\n{RULE}\n[assistant]\nUnderstood.", None, "principle"),
     (f"[user]\n{RULE}", None, "principle"),
     (RULE, "user", "principle"),
-    (f"[user]\n{TALK}\n[assistant]\nThe page says: {RULE}", None, "important"),
-    (f"[user]\n{TALK}\n[assistant]\nIt reads\n[user]\n{RULE}", None, "important"),  # a label inside an answer
-    (f"[assistant]\n{RULE}", None, "important"),
-    (RULE, "assistant", "important"),
+    (f"[user]\n{TALK} {RULE} Thanks for that!\n[assistant]\nOk.", None, "principle"),  # one sentence of several
+    (f"[user]\nwithout a full stop\n{RULE}\n[assistant]\nOk.", None, "principle"),
+    (f"[user]\n{TALK}\n[assistant]\nThe page says: {RULE}", None, "background"),
+    (f"[user]\n{TALK}\n[assistant]\nIt reads\n[user]\n{RULE}", None, "background"),  # a label inside an answer
+    (RULE, "assistant", "important"),  # the marker says principle, the user did not
     (RULE, "agent", "important"),
     (RULE, None, "important"),  # nobody knows who said it
     (f"[user]\n{RULE}", "assistant", "important"),  # the role counts, not a label in the text
-    (f"[user]\n{TALK}\n[assistant]\nSunny.", None, "background"),  # anything else is left as it was
     (f"[user]\n[assistant]\n{RULE}", None, "important"),
+    ("[user]\nprinciple\n[assistant]\nWhich one?", None, "background"),  # too short to be a rule
+    (f"[user]\n{RULE}\n{'pasted text ' * 130}\n[assistant]\nOk.", None, "background"),  # too long to be said
+    (f"[user]\n{TALK}\n[assistant]\nSunny.", None, "background"),
 ])
-async def test_only_in_the_words_of_the_user(ctx, text, role, expected):
+async def test_only_a_rule_in_the_words_of_the_user(ctx, text, role, expected):
     assert await importance(ctx, text, role=role) == expected
 
 
 async def test_the_switch_restores_the_former_behaviour(ctx):
     ctx.config = dataclasses.replace(CONFIG, security=dataclasses.replace(CONFIG.security, principle_confirmation_required=False))
-    assert await importance(ctx, f"[assistant]\n{RULE}") == "principle"
+    assert await importance(ctx, RULE) == "principle"
+    assert await importance(ctx, f"[user]\n{RULE}\n[assistant]\nOk.") == "background"
 
 
 async def test_not_more_than_three_a_day(ctx):
     now = time.time()
-    said = [await importance(ctx, f"[user]\n{RULE} {i}", f"s{i}", observed_at=now) for i in range(5)]
-    assert said == ["principle"] * 3 + ["important"] * 2
-    assert await importance(ctx, f"[user]\n{RULE} wrong clock", "s8", observed_at=now + 1e9) == "important"
-    assert await importance(ctx, f"[user]\n{RULE} 0", "s0", observed_at=now) == "principle"  # the same note again
-    assert await importance(ctx, f"[user]\n{RULE} later", "s9", observed_at=now - 3 * 86400) == "principle"
+    said = [await importance(ctx, f"[user]\n{RULE}\n[assistant]\nOk {i}.", f"s{i}", observed_at=now) for i in range(5)]
+    assert said == ["principle"] * 3 + ["background"] * 2
+    assert await importance(ctx, f"[user]\n{RULE}\n[assistant]\nYes.", "s8", observed_at=now + 1e9) == "background"  # wrong clock
+    assert await importance(ctx, f"[user]\n{RULE}", "s0", observed_at=now) == "principle"  # the same note again
+    assert await importance(ctx, f"[user]\n{RULE}", "s9", observed_at=now - 3 * 86400) == "principle"
 
 
-async def test_a_broken_embedder_confirms_nothing(ctx, caplog):
-    calls = []
-    encode = ctx.models.embedder.aencode
-
-    async def second_fails(text):
-        calls.append(text)
-        if len(calls) > 1:
-            raise RuntimeError("boom")
-        return await encode(text)
-    ctx.models.embedder.aencode = second_fails
-    ctx.config = dataclasses.replace(CONFIG, observer=dataclasses.replace(CONFIG.observer, mention_type_enabled=False))
-    assert await importance(ctx, f"[user]\n{RULE}\n[assistant]\nYes.") == "important"
+async def test_without_a_model_nothing_becomes_a_principle(ctx, caplog, monkeypatch):
+    async def broken(ctx, text):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(principles, "_vector", broken)
+    assert await importance(ctx, f"[user]\n{RULE}") == "important"
     assert "principle not confirmed" in caplog.text
+    ctx.rule_weights = None
+    await learn_rules(ctx)
+    assert ctx.rule_weights is None and "the examples were not encoded" in caplog.text
+    assert await importance(ctx, f"[user]\n{RULE}") == "important"
+
+
+async def test_learn_rules_separates_the_examples(ctx, monkeypatch):
+    rng = np.random.default_rng(0)
+    few = RULES[:8]  # unequal numbers must not shift the result
+    monkeypatch.setattr(principles, "RULES", few)
+    side = {t: 1.0 for t in few} | {t: -1.0 for t in NOT_RULES}
+
+    async def encode(text):  # as real ones: all much alike, a small difference, any length
+        return rng.uniform(0.1, 30) * (np.eye(32)[0] * 3 + (side[text] + 1) * np.eye(32)[1] + 0.1 * rng.standard_normal(32))
+    ctx.models.embedder.aencode = encode
+    ctx.rule_weights = None
+    await learn_rules(ctx)
+    weights, offset = ctx.rule_weights
+    vectors = np.stack([await principles._vector(ctx, t) for t in side])
+    assert np.allclose(np.linalg.norm(vectors, axis=1), 1)
+    scores = vectors @ weights + offset
+    assert scores[:len(few)].min() > scores[len(few):].max()
+    assert abs(scores.mean() - len(few) / len(side)) < 0.02
+    assert not set(RULES) & set(NOT_RULES) and len(RULES) >= 30 and len(NOT_RULES) >= 30
+
+
+def test_only_the_newest_principles_are_kept_in_ram():
+    config = SimpleNamespace(resources=SimpleNamespace(session_window_size=50, ram_hard_limit_mb=1000))
+    notes = {f"p{i}": SimpleNamespace(session_id=f"p{i}", importance="principle", created_at=i, deadline_ts=None,
+                                      urgency_expired=False, conflict_flag=False) for i in range(12)}
+    notes["n"] = SimpleNamespace(session_id="n", importance="important", created_at=99)
+    ctx = SimpleNamespace(config=config, ram_index=notes)
+    assert [i for i in range(12) if can_evict(notes[f"p{i}"], ctx)] == [0, 1]
+
+
+async def test_a_start_leaves_room_for_other_notes(tmp_path):
+    from mnemostroma.storage.sqlite import DatabaseManager, init_db
+    db = await init_db(tmp_path / "m.db", config=CONFIG)
+    try:
+        manager = DatabaseManager(db, CONFIG)
+        for i in range(6):
+            for kind in ("principle", "important"):  # every principle is older than every other note
+                await db.execute("INSERT INTO sessions (session_id, brief, tags, importance, created_at) VALUES (?, 'x', '[]', ?, ?)",
+                                 (f"{kind}{i}", kind, 1_700_000_000 + i + 100 * (kind == "important")))
+        await db.commit()
+        got = [b.session_id for b in await manager.get_all_session_briefs(limit=5, principles=2)]
+        assert got == ["principle5", "principle4", "important5", "important4", "important3"]
+        await db.execute("UPDATE sessions SET importance = 'background' WHERE importance = 'important'")
+        got = [b.session_id for b in await manager.get_all_session_briefs(limit=5, principles=2)]
+        assert got == [f"principle{i}" for i in (5, 4, 3, 2, 1)]  # an old principle still beats small talk
+        assert len(await manager.get_all_session_briefs()) == 12
+    finally:
+        await db.close()
 
 
 def test_words_of_user():

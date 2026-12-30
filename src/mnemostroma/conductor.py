@@ -42,9 +42,10 @@ from .feedback.implicit import ImplicitFeedbackTracker
 from .integration.proxy import ConductorProxy, MemoryBlock
 from .memory.consolidation import ConsolidationWorker
 from .memory.daemon_metrics import PulseWriter, StatusWriter
-from .memory.dissolver import EVICT_ABOVE, Dissolver
+from .memory.dissolver import EVICT_ABOVE, PRINCIPLES_KEPT, Dissolver
 from .memory.hnsw import init_content_index, init_session_index
 from .memory.session_index import urgency_item
+from .observer.principles import learn_rules
 from .storage.content_manager import ContentManager
 from .storage.log_writer import LogWriter
 from .storage.persistence import PersistenceLayer
@@ -192,6 +193,7 @@ class Conductor:
 
         # B01.5: Pre-warm anchor vectors (marker § 2.3) — eliminates first-request latency spike
         await self._warmup_anchor_vectors(self.ctx)
+        await learn_rules(self.ctx)
 
         # B01.7: Force-load NER + Reranker, then snapshot ONNX baseline for Dissolver
         await self._warmup_models(self.ctx)
@@ -304,7 +306,8 @@ class Conductor:
         hyd_limit = getattr(ctx.config.resources, "hydration_session_limit", 500)
         effective_limit = min(hyd_limit, int(window * EVICT_ABOVE))
 
-        briefs = await ctx.persistence.get_all_session_briefs(limit=effective_limit)
+        briefs = await ctx.persistence.get_all_session_briefs(
+            limit=effective_limit, principles=int(window * PRINCIPLES_KEPT))
         for sb in briefs:
             ctx.ram_index[sb.session_id] = sb
 

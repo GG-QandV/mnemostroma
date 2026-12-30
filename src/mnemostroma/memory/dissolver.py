@@ -14,6 +14,7 @@ logger = logging.getLogger("mnemostroma.dissolver")
 # Shares of session_window_size. A start loads no more than the first one keeps.
 EVICT_ABOVE = 0.8
 EVICT_DOWN_TO = 0.7
+PRINCIPLES_KEPT = 0.2  # the newest principles; older ones stay on disk and in the search
 
 class Dissolver:
     """Memory manager responsible for RAM eviction (eviction).
@@ -166,7 +167,7 @@ def can_evict(sb: Any, ctx: Any) -> bool:
     """Check if a specific session can be evicted according to spec rules.
 
     Rules (in priority order):
-    - Principle: NEVER evict (resolution floor = 0.80, always RAM Hot/Warm).
+    - Principle: the newest ones (PRINCIPLES_KEPT) are never evicted.
     - Active urgency (live deadline): protect from eviction.
     - Conflict flag: keep in RAM for resolution.
     - Critical: protect unless RAM > 90% of hard limit.
@@ -177,8 +178,11 @@ def can_evict(sb: Any, ctx: Any) -> bool:
     import psutil
 
     if sb.importance == "principle":
-        return False
-    
+        # All of them would in time leave no room for anything else.
+        newer = sum(other.importance == "principle" and other.created_at > sb.created_at
+                    for other in ctx.ram_index.values())
+        return newer >= ctx.config.resources.session_window_size * PRINCIPLES_KEPT
+
     # Urgency active = deadline exists, in the future, and not expired
     has_live_deadline = (
         getattr(sb, 'deadline_ts', None) is not None and

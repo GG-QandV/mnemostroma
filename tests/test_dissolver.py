@@ -172,7 +172,9 @@ async def test_evict_rebuild_knn_no_dead_labels():
 
 def test_can_evict_principle_false():
     sb = _make_sb("p", importance="principle")
-    assert can_evict(sb, MagicMock()) is False
+    ctx = _MockCtx(dim=4)
+    ctx.ram_index["p"] = sb
+    assert can_evict(sb, ctx) is False
 
 
 def test_can_evict_live_deadline_false():

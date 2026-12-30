@@ -215,6 +215,7 @@ class SystemContext:
 
     # Anchor vectors for marker() classification — pre-warmed at bootstrap (§ 2.3)
     anchor_vectors: dict[str, Any] = field(default_factory=dict)
+    rule_weights: tuple[Any, float] | None = None  # observer/principles.py
 
     # Onboarding calibration collector
     calibration: Any | None = None

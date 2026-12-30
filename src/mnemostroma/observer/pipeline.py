@@ -148,12 +148,11 @@ async def observer_pipeline(
     pctx.importance = _float_to_importance(
         pctx.mark_result.entity.importance if pctx.mark_result.entity else 0.3
     )
-    if (
-        pctx.importance == "principle"
-        and ctx.config.security.principle_confirmation_required
-        and not await is_principle_of_user(event, ctx, _capture_time(observed_at))
-    ):
-        pctx.importance = "important"
+    if ctx.config.security.principle_confirmation_required:
+        if await is_principle_of_user(event, ctx, _capture_time(observed_at)):
+            pctx.importance = "principle"
+        elif pctx.importance == "principle":
+            pctx.importance = "important"
 
     # 5. Score Step (Step 5)
     await score_step.run(pctx)
