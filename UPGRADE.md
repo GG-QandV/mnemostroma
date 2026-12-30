@@ -10,6 +10,22 @@ The HTTPS interception that decrypted the traffic of opencode is removed.
 - **Run `mnemostroma setup` once** after the update. It replaces an old `~/.local/bin/mnemo-opencode`
   made by an earlier setup with a script that only starts opencode.
 
+### Long notes from before the summer
+
+Notes over about 1500 characters stored by old versions have one vector, of their beginning only. To split them, with the
+daemon stopped (a copy of the database is made first; a few seconds per note, up to a minute for a very long one):
+
+```bash
+mnemostroma off
+~/.mnemostroma/venv/bin/python3 -m mnemostroma.tools.reembed --parts
+mnemostroma on
+```
+
+### Settings that no longer do anything
+
+The sections `anchor_guardian`, `open_loop`, `associative_surfacing`, `temporal_retrieval`, `urgency_pulse` and `session_closure` of `config.json` and the key `precision_guard.ram_cap`.
+They may stay in the file. `precision_guard.enabled` still switches the record of exact values on and off.
+
 ### A new service: `mnemostroma-direct`
 
 It keeps Claude Code connected while the proxy on port 8767 is down. Run `mnemostroma service install` once, then

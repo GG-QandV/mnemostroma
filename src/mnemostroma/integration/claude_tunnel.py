@@ -5,6 +5,7 @@ Claude Code is told to use an HTTP proxy. Its connections to api.anthropic.com a
 here with a certificate only Claude Code trusts and go on to the real, verified server;
 connections to any other host pass closed. Bytes are handed on at once and a copy of them
 is read: nothing that goes wrong with the copy may touch the connection.
+
 """
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
-"""Ranking: relevance = mean(sigmoid(reranker), rescaled vector closeness).
+"""Ranking: relevance = mean of the reranker and the vector closeness, both rescaled per query.
 
 Real SQLite for stored texts; stub embedder/reranker and a real cosine index.
 """
@@ -13,11 +13,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from mnemostroma.config import Config
+from mnemostroma.config import Config, ScoreConfig
 from mnemostroma.core import SystemContext
 from mnemostroma.memory import search as search_mod
 from mnemostroma.memory.hnsw import MatrixSearch
-from mnemostroma.memory.search import _candidate_texts, _closeness, semantic_search
+from mnemostroma.memory.search import _candidate_texts, _closeness, _stretched, semantic_search
 from mnemostroma.memory.session_index import SessionBrief
 from mnemostroma.storage.persistence import PersistenceLayer
 from mnemostroma.storage.sqlite import DatabaseManager, init_db
@@ -154,14 +154,13 @@ def test_closeness_tiny_spread_is_ones_no_nan():
 
 # --- semantic_search relevance = mean(sigmoid, closeness) ---------------------
 
-async def test_relevance_is_mean_of_closeness_and_sigmoid(identity):
-    ctx = Ctx(None, reranker=StubReranker(0.0))  # sigmoid(0) = 0.5 for all
+async def test_equal_reranker_scores_leave_the_order_to_closeness(identity):
+    ctx = Ctx(None, reranker=StubReranker(0.0))
     for sid, c in (("a", 1.0), ("b", 0.8), ("c", 0.6)):  # distances 0, .2, .4
         ctx.indexed(brief(sid, c))
     results = await semantic_search("q", ctx, k=3, top_n=3)
     assert [r.session_id for r in results] == ["a", "b", "c"]
-    # closeness 1, .5, 0 averaged with constant .5
-    assert [r.score for r in results] == pytest.approx([0.75, 0.5, 0.25])
+    assert [r.score for r in results] == pytest.approx([0.5, 0.25, 0.0])  # closeness 1, .5, 0 halved
 
 
 async def test_constant_reranker_nearest_old_beats_fresh(store):
@@ -184,10 +183,8 @@ async def test_informative_reranker_reorders_close_neighbours(identity):
     for sid, c in (("a", 1.0), ("b", 0.99), ("c", 0.0)):  # b closeness .99
         ctx.indexed(brief(sid, c))
     results = await semantic_search("q", ctx, k=3, top_n=3)
-    sig = lambda x: 1.0 / (1.0 + math.exp(-x))
     assert [r.session_id for r in results] == ["b", "a", "c"]
-    assert [r.score for r in results] == pytest.approx([
-        (0.99 + sig(2.0)) / 2, (1.0 + sig(-2.0)) / 2, (0.0 + sig(-2.0)) / 2])
+    assert [r.score for r in results] == pytest.approx([(0.99 + 1) / 2, 0.5, 0.0])
 
 
 async def test_without_reranker_closeness_alone_decides(identity):
@@ -213,8 +210,8 @@ async def test_missing_hit_does_not_shift_relevance_or_texts(store, identity):
     ctx.indexed(far, ram=False)
     results = await semantic_search("q", ctx, k=4, top_n=4)
     assert [r.session_id for r in results] == ["mid", "ram", "far"]
-    # closeness over remaining distances [.1,.2,.5], averaged with .5
-    assert [r.score for r in results] == pytest.approx([0.75, 0.625, 0.25])
+    # closeness over remaining distances [.1,.2,.5], halved: equal reranker scores add nothing
+    assert [r.score for r in results] == pytest.approx([0.5, 0.375, 0.0])
     assert reranker.calls[0][1] == ["mid disk text", "ram text", "far text"]
 
 
@@ -317,3 +314,78 @@ async def test_ids_with_quotes_are_safe(store, identity):
     assert [r.session_id for r in results] == [quoted, injected, "plain"]
     assert reranker.calls[0][1] == [
         "quoted disk text", "injected disk text", "plain disk text"]
+
+
+# --- the final order, with the real calculate_score ---------------------------
+
+async def _order(reranker, *briefs, config=CONFIG):
+    ctx = Ctx(None, reranker=reranker)
+    ctx.config = config
+    for sb in briefs:
+        ctx.indexed(sb)
+    return [r.session_id for r in await semantic_search("q", ctx, k=20, top_n=20)]
+
+
+async def test_what_was_asked_for_beats_what_is_fresh():
+    fresh = [brief(f"fresh{i}", 0.88 - i / 1000) for i in range(6)]
+    # saturated, as in real life: a sigmoid makes 1.00 of 6 and 0.97 of 3.5
+    order = await _order(StubReranker([6.0] + [3.5] * 6), brief("asked", 0.90, age_days=200), *fresh)
+    assert order[0] == "asked"
+
+
+async def test_passed_deadline_does_not_hide_the_right_note():
+    asked = brief("asked", 0.90)
+    asked.urgency_expired = True
+    others = [brief(f"other{i}", 0.88 - i / 100) for i in range(6)]
+    assert (await _order(StubReranker([4.0] + [2.0] * 6), asked, *others))[0] == "asked"
+
+
+async def test_of_equal_notes_the_newest_comes_first_and_the_expired_last():
+    late = brief("late", 0.9)
+    late.urgency_expired = True
+    order = await _order(StubReranker(1.0), brief("old", 0.9, age_days=60), late, brief("new", 0.9), brief("far", 0.1))
+    assert order[0] == "new"
+    assert order[-1] == "far"
+    assert order.index("late") > order.index("new")
+
+
+async def test_search_weights_come_from_the_config():
+    import dataclasses
+    briefs = brief("near", 0.9, age_days=200), brief("fresh", 0.8)
+    assert (await _order(None, *briefs))[0] == "near"
+    freshness_only = dataclasses.replace(CONFIG.score, weight_relevance_search=0.0, weight_temporal_search=1.0,
+                                         weight_importance_search=0.0)
+    config = SimpleNamespace(manifest=None, importance=CONFIG.importance, score=freshness_only)
+    assert (await _order(None, *briefs, config=config))[0] == "fresh"
+
+
+def test_stretched_orders_and_does_not_blow_up_noise():
+    assert _stretched([-2.0, 0.0, 2.0]) == pytest.approx([0.0, 0.5, 1.0])
+    assert _stretched([5.00, 5.05]) == pytest.approx([0.0, 0.05])
+    assert _stretched([3.0]) == pytest.approx([0.0])
+    assert len(_stretched([])) == 0
+
+
+@pytest.mark.parametrize("stored, expected", [
+    ((0.6, 0.3, 0.1), (0.80, 0.13, 0.07)),  # in every config up to 2.6.14, never read
+    ((None, None, None), (0.80, 0.13, 0.07)),
+    ((0.7, 0.2, 0.1), (0.7, 0.2, 0.1)),  # chosen by the user
+])
+def test_untouched_old_weights_give_way_to_the_new_ones(stored, expected):
+    data = {"weight_relevance": 0.5, "weight_temporal": 0.3, "weight_importance": 0.2, "temporal_decay_lambda": 0.05,
+            "unknown": 1}
+    names = ("weight_relevance_search", "weight_temporal_search", "weight_importance_search")
+    data.update({n: v for n, v in zip(names, stored) if v is not None})
+    score = ScoreConfig.from_dict(data)
+    assert tuple(getattr(score, n) for n in names) == expected
+    assert score.expired_factor_search == 0.9
+    assert (score.weight_relevance, score.weight_temporal, score.weight_importance) == (0.5, 0.3, 0.2)
+
+
+async def test_write_profile_is_unchanged():
+    from mnemostroma.memory.scoring import calculate_score
+    ctx, now = SimpleNamespace(config=CONFIG), int(time.time())
+    plain = await calculate_score(1.0, now, "important", ctx, implicit_score=1.0)
+    assert plain == pytest.approx(0.5 + 0.3 + 0.2 * CONFIG.importance.weight_important, abs=1e-3)
+    late = await calculate_score(1.0, now, "important", ctx, implicit_score=1.0, urgency_expired=True)
+    assert late == pytest.approx(plain / 2, abs=1e-3)

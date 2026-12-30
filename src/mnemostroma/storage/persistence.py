@@ -225,9 +225,23 @@ class PersistenceLayer:
         """Cold-load a single session from SQLite (ctx.load() path)."""
         return await self._db.get_session_by_id(session_id)
 
-    async def search_session_words(self, match: str, limit: int) -> list[tuple[str, float, str]]:
+    async def search_session_words(
+        self, match: str, limit: int, window: tuple[float, float] | None = None,
+    ) -> list[tuple[str, float, str]]:
         """Sessions that contain the words, best first: (session_id, score, text)."""
-        return await self._db.search_session_words(match, limit)
+        return await self._db.search_session_words(match, limit, window)
+
+    async def session_ids_between(self, window: tuple[float, float]) -> set[str]:
+        """Sessions made at ``window[0]`` or later and before ``window[1]``."""
+        return await self._db.session_ids_between(window)
+
+    async def count_sessions_with_words(self, stems: list[str]) -> dict[str, int]:
+        """How many sessions contain each word (long ones: words that begin so)."""
+        return await self._db.count_sessions_with_words(stems)
+
+    async def load_decisions(self, max_chars: int) -> tuple[int, list[tuple]]:
+        """(number of sessions, decisions with the start of their text)."""
+        return await self._db.load_decisions(max_chars)
 
     async def get_session_texts(self, session_ids: list[str], max_chars: int) -> dict[str, str]:
         """Start of the full text of several sessions, by session id."""

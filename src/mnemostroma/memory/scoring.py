@@ -35,7 +35,7 @@ async def calculate_score(
     At implicit_score=0.0 (IGNORE): R_adjusted = 0.7×R (naturally drifts to eviction).
 
     Profile A (Write): α=0.5, β=0.3, γ=0.2
-    Profile B (Search): α=0.6, β=0.3, γ=0.1
+    Profile B (Search): from the config (score.weight_*_search), α=0.80, β=0.13, γ=0.07
 
     Args:
         relevance: Raw relevance score from HNSW/reranker (0.0–1.0).
@@ -43,7 +43,8 @@ async def calculate_score(
         importance: Level: background / important / critical / principle.
         ctx: System context (for config access).
         profile: Scoring profile — "write" or "search".
-        urgency_expired: Apply 50% penalty if deadline has passed.
+        urgency_expired: The deadline has passed: ×0.5 for "write",
+            score.expired_factor_search for "search".
         implicit_score: EMA-adjusted feedback score (0.0–1.0), default 0.5 neutral.
 
     Returns:
@@ -61,16 +62,21 @@ async def calculate_score(
 
     if profile == "search":
         # Search Profile (architecture_patch_v1.4.md)
-        alpha, beta, gamma = 0.6, 0.3, 0.1
+        weights = ctx.config.score
+        alpha, beta, gamma = (
+            weights.weight_relevance_search, weights.weight_temporal_search, weights.weight_importance_search,
+        )
+        expired_factor = weights.expired_factor_search
     else:
         # Write Profile
         alpha, beta, gamma = 0.5, 0.3, 0.2
+        expired_factor = 0.50  # URGENCY_EXPIRED_PENALTY
 
     score = alpha * r_adjusted + beta * T + gamma * I
 
     # v1.3 Quiet Behaviors (Policy modifiers)
     if urgency_expired:
-        score *= 0.50  # URGENCY_EXPIRED_PENALTY
+        score *= expired_factor
     if importance == "principle":
         score *= 1.30  # PRINCIPLE_BOOST
 

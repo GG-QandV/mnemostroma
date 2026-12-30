@@ -88,6 +88,7 @@ class MatrixSearch:
         half_life_days: float = 30.0,
         exempt_importance: tuple = ("critical", "principle"),
         label_meta: dict | None = None,
+        allowed: set[int] | None = None,
     ) -> tuple[list[int], list[float]]:
         """Return (labels, distances) for the k nearest neighbours.
 
@@ -101,6 +102,7 @@ class MatrixSearch:
             half_life_days: Half-life for time decay (only when time_weighted=True).
             exempt_importance: Importance values exempt from time decay.
             label_meta: Dict[label -> SessionBrief] for time_weighted scoring.
+            allowed: If given, only these labels are considered.
         """
         count = len(self._labels)
         if count == 0:
@@ -132,6 +134,10 @@ class MatrixSearch:
         else:
             dists = 1.0 - sims
 
+        if allowed is not None:
+            inside = np.fromiter((label in allowed for label in self._labels), dtype=bool, count=count)
+            dists = np.where(inside, dists, np.inf)
+            k = min(k, int(inside.sum()))
         idx = np.argsort(dists)[:k]
         labels = [self._labels[i] for i in idx]
         distances = dists[idx].tolist()

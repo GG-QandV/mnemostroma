@@ -102,6 +102,25 @@ _PARSE_FORMATS: list[str] = [
 ]
 
 
+def parse_window(after: str | None, before: str | None) -> tuple[float, float] | None:
+    """[start, end) from the arguments of a tool; both days are included. None if neither is given.
+
+    Raises ValueError, with a text for the caller.
+    """
+    if not after and not before:
+        return None
+    bounds = [0.0, float("inf")]
+    for place, value in enumerate((after, before)):
+        if value:
+            lo, hi = parse_exact_time_with_mask(value)
+            if lo is None:
+                raise ValueError(hi)
+            bounds[place] = float((lo, hi)[place])
+    if bounds[0] >= bounds[1]:
+        raise ValueError("'after' is later than 'before'")
+    return bounds[0], min(bounds[1], 1e18)
+
+
 def parse_exact_time_with_mask(
     s: str,
 ) -> tuple[int, int] | tuple[None, str]:

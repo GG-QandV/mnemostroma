@@ -38,6 +38,7 @@ from .common import (
     tool_failure,
     tool_result_text,
 )
+from .hint_block import hint_for
 from .body_limit import MIB, BodyLimitMiddleware
 
 # ── Tool list (keep in sync with mcp_stdio_adapter.py) ──────────────
@@ -72,7 +73,9 @@ def _make_mcp_server(conductor=None) -> Server:
         except Exception as exc:
             logger.error(f"call_tool {name!r} failed: {exc}", exc_info=True)
             raise tool_failure(exc) from None
-        return [TextContent(type="text", text=tool_result_text(result))]
+        blocks = [TextContent(type="text", text=tool_result_text(result))]
+        hint = await hint_for(name, arguments, result, conductor.dispatch if conductor is not None else safe_ipc_call)
+        return [*blocks, TextContent(type="text", text=hint)] if hint else blocks
 
     return srv
 
@@ -116,7 +119,7 @@ async def handle_mcp(scope, receive, send):
 
 async def handle_health(request: Request):
     try:
-        await safe_ipc_call("ctx_active", {})
+        await safe_ipc_call("daemon_status", {})
         return JSONResponse({"status": "ok", "daemon": "connected", "mcpConfirmed": True,
                              "extension_version": extension_version()})
     except Exception as e:

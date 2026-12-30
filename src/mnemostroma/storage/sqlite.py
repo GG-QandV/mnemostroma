@@ -561,17 +561,52 @@ class DatabaseManager:
         ) as cursor:
             return [self._row_to_brief(row) async for row in cursor]
 
-    async def search_session_words(self, match: str, limit: int) -> list[tuple[str, float, str]]:
+    async def session_ids_between(self, window: tuple[float, float]) -> set[str]:
+        """Ids of the sessions made in [start, end)."""
+        rows = await self.db.execute_fetchall(
+            "SELECT session_id FROM sessions WHERE created_at >= ? AND created_at < ?", window)
+        return {row[0] for row in rows}
+
+    async def search_session_words(
+        self, match: str, limit: int, window: tuple[float, float] | None = None,
+    ) -> list[tuple[str, float, str]]:
         """Sessions for an FTS5 expression, best first: (session_id, score > 0, text)."""
+        inside = ("AND session_id IN (SELECT session_id FROM sessions WHERE created_at >= ? AND created_at < ?) "
+                  if window else "")
         try:
             return [tuple(row) for row in await self.db.execute_fetchall(
                 "SELECT session_id, -bm25(session_words), body FROM session_words "
-                "WHERE session_words MATCH ? ORDER BY bm25(session_words) LIMIT ?",
-                (match, limit),
+                f"WHERE session_words MATCH ? {inside}ORDER BY bm25(session_words) LIMIT ?",
+                (match, *(window or ()), limit),
             )]
         except aiosqlite.OperationalError as e:
             logger.warning("word search failed: %s", e)
             return []
+
+    async def count_sessions_with_words(self, stems: list[str], limit: int = 2000) -> dict[str, int]:
+        """Sessions that contain each word, counted up to ``limit``: more is "common"."""
+        counts = {}
+        for stem in stems:
+            rows = await self.db.execute_fetchall(
+                "SELECT count(*) FROM (SELECT 1 FROM session_words WHERE session_words MATCH ? LIMIT ?)",
+                (f'"{stem}"*' if len(stem) > 3 else f'"{stem}"', limit),
+            )
+            counts[stem] = next(iter(rows))[0]
+        return counts
+
+    async def load_decisions(self, max_chars: int) -> tuple[int, list[tuple]]:
+        """(number of sessions, rows of session_id, type, brief, project_id, created_at, start of the text).
+
+        Only anchors with a session: ctx_full has nothing to show for the others.
+        """
+        total = await self.db.execute_fetchall("SELECT count(*) FROM sessions")
+        rows = await self.db.execute_fetchall(
+            "SELECT s.session_id, a.anchor_type, coalesce(s.brief, ''), s.project_id, s.created_at, "
+            "substr(coalesce(s.content_full, ''), 1, ?) FROM anchors a JOIN sessions s ON s.session_id = a.anchor_id "
+            "WHERE a.anchor_type IN ('decision', 'constraint', 'principle')",
+            (max_chars,),
+        )
+        return next(iter(total))[0], [tuple(r) for r in rows]
 
     async def get_session_texts(self, session_ids: list[str], max_chars: int) -> dict[str, str]:
         """First ``max_chars`` of content_full by session id; sessions without text are left out."""
@@ -932,7 +967,9 @@ class DatabaseManager:
             logger.error(f"get_full_session: db error for {session_id}: {e}")
             return None
 
-    async def list_recent_sessions(self, cutoff_ts: float, sql_field: str, limit: int) -> list[dict]:
+    async def list_recent_sessions(
+        self, cutoff_ts: float, sql_field: str, limit: int, until_ts: float | None = None,
+    ) -> list[dict]:
         """List sessions observed or accessed within the last N days."""
         results: list[dict] = []
         try:
@@ -940,10 +977,10 @@ class DatabaseManager:
                 f"""SELECT session_id, brief, importance, created_at,
                            last_use_ts, tags, resolution
                     FROM sessions
-                    WHERE {sql_field} >= ?
+                    WHERE {sql_field} >= ? AND {sql_field} < ?
                     ORDER BY {sql_field} DESC
                     LIMIT ?""",
-                (cutoff_ts, limit)
+                (cutoff_ts, 1e18 if until_ts is None else until_ts, limit)
             ) as cursor:
                 rows = await cursor.fetchall()
             

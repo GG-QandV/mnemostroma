@@ -109,7 +109,7 @@
 ```
 
 > Примечание: OpenCode использует `type: "remote"` = Streamable HTTP. Порт 8765/SSE вызывает ошибку аутентификации.
-> Interception on port 8764 is gone, see `UPGRADE.md`.
+> Перехват на 8764 удалён, см. `docs/adr/ADR-007-opencode-history-reader.md`.
 
 ---
 

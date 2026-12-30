@@ -83,13 +83,15 @@ class SessionRepo:
         except Exception as e:
             return err(StorageError(f"Failed to load full session {id}: {e}"))
 
-    async def load_recent(self, days: float, by: str, limit: int) -> Result[list[dict], StorageError]:
-        """List sessions observed or accessed within the last N days."""
+    async def load_recent(
+        self, days: float, by: str, limit: int, window: tuple[float, float] | None = None,
+    ) -> Result[list[dict], StorageError]:
+        """List sessions observed or accessed within the last N days, or within [start, end)."""
         try:
             import time
-            cutoff = time.time() - days * 86400
+            cutoff, until = window or (time.time() - days * 86400, None)
             sql_field = "created_at" if by == "created" else "last_use_ts"
-            res = await self._storage.list_recent_sessions(cutoff, sql_field, limit)
+            res = await self._storage.list_recent_sessions(cutoff, sql_field, limit, until)
             return ok(res)
         except Exception as e:
             return err(StorageError(f"Failed to list recent sessions: {e}"))

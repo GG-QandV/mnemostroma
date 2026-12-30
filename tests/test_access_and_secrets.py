@@ -335,8 +335,7 @@ async def test_observer_pipeline_masks_every_stored_surface(dm):
     anchor = ctx.anchor_index.get("s_secret")
     assert anchor is not None
     assert PW not in json.dumps(anchor.key_facts) and PW not in anchor.brief
-    precision_values = [v["value"] for v in ctx.precision_ram.values()]
-    precision_values += [p["value"] for p in getattr(sb, "precision_items", [])]
+    precision_values = [p["value"] for p in getattr(sb, "precision_items", [])]
     assert all(PW not in v and URL_PW not in v for v in precision_values)
 
     await dm._flush_batch([sb])
@@ -468,6 +467,8 @@ class FakeConductor:
         self.calls.append(tool)
         if tool == "ctx_active":
             return {"sessions": []}
+        if tool == "daemon_status":
+            return {"session_count": 0}
         raise ValueError(f"unknown tool {tool!r}")
 
 

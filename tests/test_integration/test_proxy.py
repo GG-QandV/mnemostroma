@@ -4,6 +4,7 @@ from unittest.mock import patch, MagicMock
 from datetime import datetime
 import time
 
+from mnemostroma.memory.session_index import SessionBrief, urgency_item
 from mnemostroma.integration.proxy import ConductorProxy
 from mnemostroma.core import SystemContext
 
@@ -64,11 +65,9 @@ async def test_proxy_inject_with_data(mock_ctx):
     
     # Mock deadlines
     mock_ctx.urgency_index = {
-        "u1": {
-            "title": "Release v1",
-            "deadline_ts": time.time() + 86400,
-            "expired": False
-        }
+        "u1": urgency_item(SessionBrief(
+            session_id="u1", brief="Release v1", tags=[], importance="important", score=0.5, resolution=1.0, created_at=int(time.time()),
+            urgency="deadline_d", deadline_ts=int(time.time()) + 86400), time.time())
     }
     
     # Mock semantic search returning relevant sessions

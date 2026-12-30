@@ -425,27 +425,17 @@ class PersistStep:
                     logger.warning("Session %s hit step_log cap (500 steps). Accumulation stopped.", session_id)
 
 
-        # 8.5. Precision RAM update
+        # 8.5. Exact values for precision_log
         if ctx.config.precision_guard.enabled:
-            _prec_now = int(time.time())
             _prec_items = []
             for _artifact in precision_extract(stripped):
                 _ctx_tag = _derive_context_tag(_artifact, stripped)
-                _key = (_artifact["type"], _ctx_tag)
-                ctx.precision_ram[_key] = {
-                    "value": _artifact["value"],
-                    "session_id": session_id,
-                    "stored_at": _prec_now,
-                }
                 _prec_items.append({
                     "id": f"{session_id}_{_artifact['type']}_{_ctx_tag}",
                     "type": _artifact["type"],
                     "value": _artifact["value"],
                     "context_tag": _ctx_tag,
                 })
-            while len(ctx.precision_ram) > ctx.config.precision_guard.ram_cap:
-                _oldest = min(ctx.precision_ram, key=lambda k: ctx.precision_ram[k].get("stored_at", 0))
-                del ctx.precision_ram[_oldest]
             if _prec_items:
                 pctx.sb.precision_items = _prec_items
 

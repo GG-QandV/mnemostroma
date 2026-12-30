@@ -39,6 +39,7 @@ import httpx
 import uvicorn
 from mnemostroma.core.log_filters import quiet_uvicorn_shutdown
 from mnemostroma.integration.body_limit import MIB, BodyLimitMiddleware
+from mnemostroma.integration.hint_block import hint_for
 from mcp.server import NotificationOptions, Server as MCPServer
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server import Server
@@ -625,7 +626,9 @@ def _make_mcp_server() -> MCPServer:
             detail = exc if isinstance(exc, (ConnectionError, TimeoutError)) else ""
             logger.error("call_tool %r failed: %s %s", name, type(exc).__name__, detail)
             raise tool_failure(exc) from None
-        return [TextContent(type="text", text=tool_result_text(result))]
+        blocks = [TextContent(type="text", text=tool_result_text(result))]
+        hint = await hint_for(name, arguments, result, safe_ipc_call)
+        return [*blocks, TextContent(type="text", text=hint)] if hint else blocks
 
     return srv
 
@@ -1213,7 +1216,7 @@ def _read_tunnel_token() -> str | None:
 
 async def _probe_daemon_status() -> str:
     try:
-        await safe_ipc_call("ctx_active", {})
+        await safe_ipc_call("daemon_status", {})
         return "ok"
     except Exception:
         return "unreachable"

@@ -254,9 +254,6 @@ class WatchUI:
             detail.append(f"budget {budget:.0f}")
             self.stdscr.addstr(("  " + " · ".join(detail))[:max(w - 8, 0)], curses.A_DIM)
             if health:
-                active_vars = health.get('active_variables', [])
-                if active_vars:
-                    self.stdscr.addstr(f"  vars: {len(active_vars)}", curses.A_DIM)
                 age = health.get('_age_s')
                 if age is not None and age > 300:
                     # DB-fallback row is older than the live window: mark it, don't trust it.
@@ -371,8 +368,7 @@ async def run_watch_curses(stdscr, db_path: Path, interval: int, window_sec: int
             health = None
             if pool:
                 try:
-                    # ctx_active returns {ram_mb, ram_index_count, active_variables, ...}
-                    health = await pool.call("ctx_active", {})
+                    health = await pool.call("daemon_status", {})
                 except Exception:
                     health = None
             

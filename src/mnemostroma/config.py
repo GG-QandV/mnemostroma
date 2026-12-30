@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,19 @@ class ScoreConfig:
     weight_relevance_search: float
     weight_temporal_search: float
     weight_importance_search: float
+    # A note is not wrong because its deadline is over: this only settles a near tie.
+    expired_factor_search: float = 0.9
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ScoreConfig":
+        """The former search weights stand in every installed config, though nobody chose
+        them: up to 2.6.14 these settings were not read. Exactly that set means "not set"."""
+        names = ("weight_relevance_search", "weight_temporal_search", "weight_importance_search")
+        known = {f.name for f in fields(cls)}
+        values = {k: v for k, v in data.items() if k in known}
+        if tuple(values.get(n) for n in names) in ((0.6, 0.3, 0.1), (None, None, None)):
+            values.update(zip(names, (0.80, 0.13, 0.07), strict=True))
+        return cls(**values)
 
 @dataclass(frozen=True)
 class ImportanceConfig:
@@ -344,6 +357,18 @@ class HttpConfig:
 
 
 @dataclass(frozen=True)
+class ToolHintsConfig:
+    """Earlier decisions next to the answer of a tool; off unless switched on."""
+    enabled: bool = False
+    tools: list[str] = field(default_factory=lambda: ["content_search"])
+    threshold: float = 0.5  # share of the weight of the query's words
+    max_items: int = 3
+    cooldown_sec: float = 3600.0
+    min_age_sec: float = 21600.0  # a younger one is most likely this very conversation
+    decision_chars: int = 800
+
+
+@dataclass(frozen=True)
 class HttpReadConfig:
     autostart: bool = True
     port: int = 8762
@@ -395,6 +420,7 @@ class Config:
     sse: SseConfig = field(default_factory=SseConfig)
     http: HttpConfig = field(default_factory=HttpConfig)
     http_read: HttpReadConfig = field(default_factory=HttpReadConfig)
+    tool_hints: ToolHintsConfig = field(default_factory=ToolHintsConfig)
     gateway: GatewayConfig | None = None
     manifest: ModelManifest | None = None
 
@@ -431,7 +457,7 @@ class Config:
 
         return cls(
             resources=ResourcesConfig(**filter_keys(ResourcesConfig, data['resources'])),
-            score=ScoreConfig(**filter_keys(ScoreConfig, data['score'])),
+            score=ScoreConfig.from_dict(data['score']),
             importance=ImportanceConfig(**filter_keys(ImportanceConfig, data['importance'])),
             temporal=TemporalConfig(**filter_keys(TemporalConfig, data['temporal'])),
             dissolver=DissolverConfig(**filter_keys(DissolverConfig, data['dissolver'])),
@@ -465,6 +491,7 @@ class Config:
             claude=ClaudeConfig(**filter_keys(ClaudeConfig, data['claude'])) if 'claude' in data else ClaudeConfig(),
             sse=SseConfig(**filter_keys(SseConfig, data['sse'])) if 'sse' in data else SseConfig(),
             http=HttpConfig(**filter_keys(HttpConfig, data['http'])) if 'http' in data else HttpConfig(),
+            tool_hints=ToolHintsConfig(**filter_keys(ToolHintsConfig, data['tool_hints'])) if 'tool_hints' in data else ToolHintsConfig(),
             http_read=HttpReadConfig(**filter_keys(HttpReadConfig, data['http_read'])) if 'http_read' in data else HttpReadConfig(),
             gateway=gateway,
             manifest=(

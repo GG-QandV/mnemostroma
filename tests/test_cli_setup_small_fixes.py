@@ -79,7 +79,7 @@ def test_install_models_checks_every_file(tmp_path, monkeypatch):
     }))
     calls = []
 
-    def fake_download(repo_id, subfolder, filename, local_dir):
+    def fake_download(repo_id, subfolder, filename, local_dir, **options):
         calls.append(filename)
         (Path(local_dir) / filename).write_bytes(b"x")
 

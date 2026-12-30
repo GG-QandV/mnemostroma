@@ -18,6 +18,15 @@ opencode is recorded from its own history; the HTTPS interception on port 8764 i
 - The HTTPS interception on port 8764, its client registry (`mitm_proxy` in the config) and its certificate generation. Remove a global `HTTPS_PROXY=http://127.0.0.1:8764`. `mnemostroma setup` replaces an old `mnemo-opencode`. The old certificate is not removed.
 
 ### Fixed
+- The health checks asked a memory tool whether the daemon is alive: a broken tool looked like a dead daemon, and about 8000 such calls a day made two thirds of the log. They ask the daemon itself now.
+- Warnings about conflicts, open questions and changed values were collected on every message, but no agent has been able to read them since April. They are no longer made. What is stored and what `ctx_precision` returns has not changed.
+- `<deadlines>` showed the id of a note instead of its text.
+- `python -m mnemostroma.tools.reembed --parts` splits long notes stored before long texts were split: the search by meaning knew only their beginning.
+- Model files are compared with the hashes of the published ones: a wrong download is refused, a difference at start is reported in the log (`security.verify_models_on_bootstrap`).
+- Reminders of deadlines and the farewell summary inside `ctx_active` are removed: they reached no agent.
+- `ctx_semantic` and `ctx_recent` take the dates `after` and `before`, both days included: a question about a past day looks only at its notes. With the date among the words of the query the right older note was in the first five in 61% of cases, with the bounds in 89%.
+- `content_search` can add up to three earlier decisions on the subject in a second block; the first block is unchanged. Off by default: `tool_hints.enabled` in `config.json`.
+- Search put fresh notes before the right ones and halved the score of every note whose deadline was over, so an older note was often missing from the first five. On a copy of a real memory it is there in 94% of cases now (68% before). The settings `score.weight_*_search` take effect; the old values 0.6 / 0.3 / 0.1, which nothing read, are replaced by the new ones.
 - After a restart the list of urgent things was empty: deadlines noted before it came back only when they were written again. It is restored from the database now.
 - After a restart search missed the later parts of long notes outside the RAM window. All parts are loaded now.
 - A start loaded the full window of sessions and dropped 30% of them at once. It loads what will be kept: principles and live deadlines first.
@@ -25,6 +34,7 @@ opencode is recorded from its own history; the HTTPS interception on port 8764 i
 - The watchdog took the last heartbeat of the previous daemon for a ready new one and warned about servers that had not started yet. It now warns about the MCP HTTP server too, and never about a server that is switched off.
 - While the daemon was stuck, the watchdog also killed the proxy again and again, and with it the connection of Claude Code.
 - After a cancelled request the proxy could take the reply to it for the reply to the next one. An error of a tool no longer costs a reconnect.
+- A daemon that had been blocked for more than five seconds ended itself after it had recovered, and could lose what was not saved yet. It writes a warning now.
 - The advice to raise `session_window_size` is gone, it rested on a wrong size of a session.
 - The record of a stop in `logs.db` has the true reason and uptime and is no longer a warning.
 - `logs.db` was never cleaned up, and the background worker logged an error every five minutes a day after the start. Entries older than 30 days are deleted now, and the file shrinks.

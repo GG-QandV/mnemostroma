@@ -48,7 +48,15 @@
       ],
       "license": "MIT",
       "size_mb": 118,
-      "description": "Multilingual E5-small INT8 — session & content embedder (384d)"
+      "description": "Multilingual E5-small INT8 — session & content embedder (384d)",
+      "revision": "761b726dd34fb83930e26aab4e9ac3899aa1fa78",
+      "sha256": [
+        "4d24e2bc01a447951524466ef533e52944bf48509e6552810bcee1a2711cb02c  onnx/model_int8.onnx",
+        "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39  tokenizer.json",
+        "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b  tokenizer_config.json",
+        "d05497f1da52c5e09554c0cd874037a083e1dc1b9cfd48034d1c717f1afc07a7  special_tokens_map.json",
+        "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865  sentencepiece.bpe.model"
+      ]
     },
     "gliner-small-v25": {
       "hf_repo": "GG-QandV/gliner_small-v2.5-onnx",
@@ -61,7 +69,14 @@
       ],
       "license": "Apache-2.0",
       "size_mb": 196,
-      "description": "GLiNER small v2.5 INT8 (ONNX export of gliner-community/gliner_small-v2.5) — HybridNER model half: ru/uk, prompt-driven entity types"
+      "description": "GLiNER small v2.5 INT8 (ONNX export of gliner-community/gliner_small-v2.5) — HybridNER model half: ru/uk, prompt-driven entity types",
+      "revision": "a748820c906f7af707a25bb52411b21b999f8de9",
+      "sha256": [
+        "60f2f4da1ccad2230626ecc00cbbb18474b5415d3a9fddfca8078f52c2ab2930  model_quantized.onnx",
+        "08bb5853718f4a829fa9ce773d7984f7f3f6a7073fdc82a07a382675c5061ba6  tokenizer.json",
+        "54121ac6feec6b4d5bf85245a54c3c5b1ff05ef2318cf83e45340849b8981566  tokenizer_config.json",
+        "b327b6b5fe3cbefc4583e8cc50ecce3442f5c42855d0f5362dd51d8fa620d84f  gliner_config.json"
+      ]
     },
     "tinybert-l2-v2": {
       "hf_repo": "cross-encoder/ms-marco-TinyBERT-L2-v2",
@@ -83,7 +98,15 @@
         "special_tokens_map.json",
         "config.json"
       ],
-      "fallback_description": "non-AVX2 fallback for older CPUs"
+      "fallback_description": "non-AVX2 fallback for older CPUs",
+      "revision": "81d1926f67cb8eee2c2be17ca9f793c7c3bd20cc",
+      "sha256": [
+        "a1ebdfe09dc81382cfabe64ddce946c1e75c9afaef0ec4e8d4f6d8274b23b48c  onnx/model_quint8_avx2.onnx",
+        "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66  tokenizer.json",
+        "a5c2e5a7b1a29a0702cd28c08a399b5ecc110c263009d17f7e3b415f25905fd8  tokenizer_config.json",
+        "3c3507f36dff57bce437223db3b3081d1e2b52ec3e56ee55438193ecb2c94dd6  special_tokens_map.json",
+        "2144195e107cd7ea61556478e7add12986ebfbc3085f924fc0b90c2410604879  config.json"
+      ]
     }
   }
 }

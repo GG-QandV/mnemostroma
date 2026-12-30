@@ -7,6 +7,7 @@ Anthropic, still encrypted, not recorded. When the proxy is back, it gets the po
 
 It must outlive a broken installation, so it uses nothing but the standard library, and
 loads all of it at the start.
+
 """
 from __future__ import annotations
 

@@ -109,7 +109,7 @@ async def handle_tool(request: Request) -> JSONResponse:
 
 async def handle_health(request: Request) -> JSONResponse:
     try:
-        await safe_ipc_call("ctx_active", {})
+        await safe_ipc_call("daemon_status", {})
         return JSONResponse({"status": "ok", "daemon": "connected"})
     except Exception as exc:
         logger.error("health check failed: %s", exc, exc_info=True)

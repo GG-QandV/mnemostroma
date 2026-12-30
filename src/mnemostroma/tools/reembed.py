@@ -8,6 +8,10 @@ not comparable and the daemon logs ``reembed_required``. The texts are still the
     python -m mnemostroma.tools.reembed --dry-run
     python -m mnemostroma.tools.reembed
 
+Notes stored before long texts were split have one vector, of their beginning only:
+
+    python -m mnemostroma.tools.reembed --parts
+
 A copy of the database is made first. Every row is committed on its own, so an
 interrupted run is continued by starting it again.
 """
@@ -31,7 +35,41 @@ from ..storage.sqlite import DatabaseManager, init_db
 
 logger = logging.getLogger("mnemostroma.reembed")
 
+_SHORT_CHARS = 1000  # below this a text is one chunk
 _STALE = "(embedding IS NULL OR length(embedding) != ? OR embedding_model_version IS NOT ?)"
+
+
+def _embedded_text(text: str | None) -> str:
+    """What the observer embeds of a stored text."""
+    return without_speaker_labels((text or "").strip()).strip()
+
+
+async def _embed_session(dm: DatabaseManager, embedder: Any, sid: str, text: str) -> None:
+    vector, chunks, _ = await embed_session_text(embedder, text)
+    await dm.db.execute(
+        "UPDATE sessions SET embedding = ?, embedding_model_version = ? WHERE session_id = ?",
+        (vector.astype(np.float16).tobytes(), dm._embedding_model_key, sid),
+    )
+    await dm.save_chunk_vectors(sid, chunks, embedder.dim, dm._embedding_model_key)  # commits
+
+
+async def add_parts(dm: DatabaseManager, models: Any, dry_run: bool = False) -> dict[str, int]:
+    """Give long sessions without chunk vectors theirs; returns how many."""
+    embedder = models.embedder
+    tokenizer = getattr(embedder, "tokenizer", None)
+    rows = await dm.db.execute_fetchall(
+        "SELECT session_id, content_full FROM sessions s WHERE length(content_full) >= ? AND NOT EXISTS "
+        "(SELECT 1 FROM session_chunk_vectors c WHERE c.session_id = s.session_id) ORDER BY created_at DESC",
+        (_SHORT_CHARS,),
+    )
+    texts = {sid: _embedded_text(full) for sid, full in rows}
+    long = [sid for sid, text in texts.items() if len(chunk_content(text, "text", tokenizer=tokenizer)) > 1]
+    if not dry_run:
+        for n, sid in enumerate(long, 1):
+            await _embed_session(dm, embedder, sid, texts[sid])
+            if n % 100 == 0:
+                print(f"  {n}/{len(long)} sessions", flush=True)
+    return {"sessions": len(long), "content": 0, "without_text": 0}
 
 
 async def reembed(dm: DatabaseManager, models: Any, dry_run: bool = False) -> dict[str, int]:
@@ -54,17 +92,12 @@ async def reembed(dm: DatabaseManager, models: Any, dry_run: bool = False) -> di
         (full, brief), = await db.execute_fetchall(
             "SELECT content_full, brief FROM sessions WHERE session_id = ?", (sid,)
         )
-        text = without_speaker_labels((full or brief or "").strip()).strip()
+        text = _embedded_text(full or brief)
         if not text:
             done["sessions"] -= 1
             done["without_text"] += 1
             continue
-        vector, chunks, _ = await embed_session_text(embedder, text)
-        await db.execute(
-            "UPDATE sessions SET embedding = ?, embedding_model_version = ? WHERE session_id = ?",
-            (vector.astype(np.float16).tobytes(), key, sid),
-        )
-        await dm.save_chunk_vectors(sid, chunks, embedder.dim, key)  # commits
+        await _embed_session(dm, embedder, sid, text)
         if n % 100 == 0:
             print(f"  {n}/{len(sessions)} sessions", flush=True)
 
@@ -102,12 +135,12 @@ def backup_database(db_path: Path, label: str) -> Path:
     return target
 
 
-async def _run(data_dir: Path, dry_run: bool) -> dict[str, int]:
+async def _run(data_dir: Path, dry_run: bool, parts: bool = False) -> dict[str, int]:
     config = Config.load(data_dir / "config.json")
     db = await init_db(data_dir / "mnemostroma.db", config=config)
     try:
         models = ModelRegistry(config=config, model_dir=data_dir / "models")
-        return await reembed(DatabaseManager(db, config), models, dry_run)
+        return await (add_parts if parts else reembed)(DatabaseManager(db, config), models, dry_run)
     finally:
         await db.close()
 
@@ -115,6 +148,7 @@ async def _run(data_dir: Path, dry_run: bool) -> dict[str, int]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m mnemostroma.tools.reembed")
     parser.add_argument("--dry-run", action="store_true", help="only count stale vectors")
+    parser.add_argument("--parts", action="store_true", help="only split long notes that have one vector")
     args = parser.parse_args(argv)
 
     data_dir = Path.home() / ".mnemostroma"
@@ -130,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"Backup: {backup_database(db_path, "reembed")}")
 
-    done = asyncio.run(_run(data_dir, args.dry_run))
+    done = asyncio.run(_run(data_dir, args.dry_run, args.parts))
     print(
         f"{'To re-embed' if args.dry_run else 'Re-embedded'}: {done['sessions']} sessions, "
         f"{done['content']} content versions; skipped without text: {done['without_text']}"

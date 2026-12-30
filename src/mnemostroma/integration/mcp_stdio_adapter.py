@@ -16,6 +16,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from mnemostroma.integration.hint_block import hint_for
 from mnemostroma.ipc_channel import MAX_LINE, open_channel
 
 logger = logging.getLogger("mnemostroma.mcp_adapter")
@@ -32,12 +33,16 @@ _PROTOCOL = "2024-11-05"
 _TOOLS = [
     {
         "name": "ctx_semantic",
-        "description": "Semantic search in memory. Returns relevant sessions based on meaning.",
+        "description": "Semantic search in memory. Returns relevant sessions based on meaning. "
+                       "For a question about a time (yesterday, last week, on 14 December) pass the dates in "
+                       "'after' and 'before', not in the query.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string"},
                 "top_n": {"type": "integer", "default": 5},
+                "after": {"type": "string", "description": "First day, e.g. 2026-12-14"},
+                "before": {"type": "string", "description": "Last day, included"},
             },
             "required": ["query"],
         },
@@ -155,6 +160,8 @@ _TOOLS = [
                 "days": {"type": "number", "default": 7.0},
                 "by": {"type": "string", "enum": ["created", "accessed"], "default": "created"},
                 "limit": {"type": "integer", "default": 20},
+                "after": {"type": "string", "description": "First day, e.g. 2026-12-14"},
+                "before": {"type": "string", "description": "Last day, included"},
             },
         },
     },
@@ -240,11 +247,13 @@ async def _handle(req: dict) -> dict | None:
     if method == "tools/call":
         name = params.get("name", "")
         args = params.get("arguments") or {}
-        failed = False
+        failed, blocks = False, []
         try:
             result = await _ipc_call(name, args)
             failed = isinstance(result, dict) and "error" in result
             text = json.dumps(result, default=str, ensure_ascii=False)
+            hint = None if failed else await hint_for(name, args, result, _ipc_call)
+            blocks = [{"type": "text", "text": hint}] if hint else []
         except ConnectionError as e:
             failed = True
             text = json.dumps({"error": str(e)})
@@ -252,7 +261,7 @@ async def _handle(req: dict) -> dict | None:
             logger.error("Tool %s failed: %s", name, e, exc_info=True)
             failed = True
             text = json.dumps({"error": str(e)})
-        return _ok(rid, {"content": [{"type": "text", "text": text}], "isError": failed})
+        return _ok(rid, {"content": [{"type": "text", "text": text}, *blocks], "isError": failed})
 
     return _err(rid, -32601, f"Method not found: {method}")
 
@@ -292,12 +301,7 @@ async def main() -> None:
     )
 
     # Write current session_id for the proxy
-    try:
-        result = await asyncio.wait_for(_ipc_call("ctx_active", {}), timeout=3.0)
-        sid = (result or {}).get("session_id") or f"passthrough-{date.today().isoformat()}"
-    except Exception:
-        sid = f"passthrough-{date.today().isoformat()}"
-    _CURRENT_SESSION_FILE.write_text(sid, encoding="utf-8")
+    _CURRENT_SESSION_FILE.write_text(f"passthrough-{date.today().isoformat()}", encoding="utf-8")
 
     # Connect stdin/stdout as async streams.
     # Use get_running_loop() — get_event_loop() is deprecated in Python 3.12.

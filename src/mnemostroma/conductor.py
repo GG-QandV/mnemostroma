@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import psutil
 
 from mnemostroma.storage.log_writer import LogWriter
 
@@ -72,6 +73,7 @@ class Conductor:
         self._http_task: asyncio.Task | None = None
         self._http_read_task: asyncio.Task | None = None
         self._opencode: Any = None  # OpencodeReader, if capture is on
+        self._hints: Any = None  # ToolHints, made at the first request
         self._loops: list[asyncio.Task] = []  # endless background loops, cancelled in stop()
         self._pulse_writer: PulseWriter | None = None
         self.db_manager: DatabaseManager | None = None
@@ -191,30 +193,11 @@ class Conductor:
         # B01.5: Pre-warm anchor vectors (marker § 2.3) — eliminates first-request latency spike
         await self._warmup_anchor_vectors(self.ctx)
 
-        # B01.6: Preload precision_ram from precision_log (Phase 11.D)
-        if config.precision_guard.enabled:
-            try:
-                async with db.execute(
-                    """SELECT type, value, context_tag, created_at
-                       FROM precision_log
-                       ORDER BY created_at DESC LIMIT 500"""
-                ) as cur:
-                    rows = await cur.fetchall()
-                for ptype, value, ctx_tag, created_at in rows:
-                    if ptype in ("link", "version", "number"):
-                        key = (ptype, ctx_tag or "unknown")
-                        if key not in self.ctx.precision_ram:  # newest wins (DESC order)
-                            self.ctx.precision_ram[key] = {
-                                "value": value,
-                                "stored_at": created_at,
-                            }
-                logger.info(f"Precision RAM preloaded: {len(self.ctx.precision_ram)} entries")
-            except Exception as e:
-                logger.warning(f"Precision RAM preload failed: {e}")
-
         # B01.7: Force-load NER + Reranker, then snapshot ONNX baseline for Dissolver
         await self._warmup_models(self.ctx)
         self.ctx.set_onnx_baseline()
+        if config.security.verify_models_on_bootstrap:
+            spawn(self._verify_models(Path(model_dir)), "verify_models")
 
         # B02: Wire ImplicitFeedbackTracker (feedback_loop_v1.5.md § 4)
         self.ctx.feedback_tracker = ImplicitFeedbackTracker(self.ctx)
@@ -587,18 +570,19 @@ class Conductor:
             await asyncio.wait_for(task, _OBSERVE_TIMEOUT)
         await self.ctx.persistence.flush()
 
-    async def observe_user(self, text: str) -> None:
-        """Store the user's last message for same-turn signal detection.
-
-        Called by IPC/MCP adapter when a user message arrives, before the agent
-        generates a response. Enables Closure Trigger (11.G) and Layer 1 Surfacing (11.A).
-
-        Args:
-            text: Raw user message text.
-        """
-        if not self.ctx:
+    async def _verify_models(self, model_dir: Path) -> None:
+        """Say so if a model file is not the published one. Does not hold up the start."""
+        from .models.integrity import differing_files
+        try:
+            wrong = await asyncio.to_thread(differing_files, model_dir)
+        except (OSError, ValueError) as e:
+            logger.warning("Model files not verified: %r", e)
             return
-        self.ctx.last_message_text = text
+        if wrong:
+            logger.error("Model files differ from the published ones: %s. If you did not replace them, run "
+                         "'mnemostroma install-models --force'", ", ".join(wrong))
+        else:
+            logger.info("Model files verified")
 
     def is_idle(self) -> bool:
         """True if no observe() call for longer than dreamer.idle_threshold_min."""
@@ -634,13 +618,14 @@ class Conductor:
 
     # ── Loop monitor ──────────────────────────────────────────────────
     async def _loop_monitor(self) -> None:
+        """Report a pause of the event loop. It runs in that loop, so by now the pause is
+        over: ending the daemon here would only lose its queue. The watchdog ends a hang."""
         while True:
             t0 = _time.monotonic()
             await asyncio.sleep(3)
             drift = _time.monotonic() - t0 - 3
             if drift > _LOOP_DRIFT_LIMIT:
-                logger.critical(f"Event loop drift {drift:.1f}s -> SIGKILL")
-                _os._exit(1)
+                logger.warning(f"Event loop was blocked for {drift:.1f}s")
 
     # ── Outbox worker ─────────────────────────────────────────────────
     async def _outbox_worker(self) -> None:
@@ -682,14 +667,22 @@ class Conductor:
             raise RuntimeError("Conductor not started")
         validate_tool_args(name, args)
 
-        if name == "daemon_status":  # internal: the tray
+        if name == "daemon_status":  # internal: the health probes, the tray, `watch`; touches no tool
             errors, warnings = recent_problems.count()
             idle = _time.monotonic() - self._last_activity if self._last_activity else None
             return {
+                "session_count": len(ctx.ram_index),
+                "ram_mb": round(psutil.Process().memory_info().rss / (1024 * 1024), 1),
                 "idle_sec": idle, "errors": errors, "warnings": warnings,
                 "opencode": self._opencode.status() if self._opencode else None,
             }
-        if name != "ctx_active":  # the health probes use it
+        if name == "tool_hints":  # internal: the adapters, after the answer of a tool
+            if self._hints is None:
+                from mnemostroma.tools.hints import ToolHints
+                self._hints = ToolHints(ctx)
+            return {"text": await self._hints.text(args["tool"], args["query"], args.get("seen") or [],
+                                                   args.get("projects") or [])}
+        if name != "ctx_active":  # the health probes of adapters from before an update
             self._last_activity = _time.monotonic()
 
         # READ
@@ -720,7 +713,8 @@ class Conductor:
             return await ctx_semantic(query=args["query"], ctx=ctx,
                                       top_n=args.get("top_n", 5),
                                       project_id=args.get("project_id"),
-                                      cross_project=args.get("cross_project", False))
+                                      cross_project=args.get("cross_project", False),
+                                      after=args.get("after"), before=args.get("before"))
         if name == "ctx_get":
             from mnemostroma.tools.read import ctx_get
             return await ctx_get(args["session_id"], ctx)
@@ -756,7 +750,8 @@ class Conductor:
                                     by=args.get("by", "created"),
                                     limit=args.get("limit", 20),
                                     project_id=args.get("project_id"),
-                                    cross_project=args.get("cross_project", False))
+                                    cross_project=args.get("cross_project", False),
+                                    after=args.get("after"), before=args.get("before"))
         # DISABLED write tools — API minimization 2026-04-28
         # if name == "ctx_urgent":
         #     from mnemostroma.tools.write import ctx_urgent
@@ -797,8 +792,7 @@ class Conductor:
                 )
             return {"ok": True, "mode": "raw"}
         if name == "observe_user":
-            await self.observe_user(args["text"])
-            return {"ok": True}
+            return {"ok": True}  # accepted from older clients; observe() records the message
 
         # PROXY ROUTES
         if name == "outbox_put":

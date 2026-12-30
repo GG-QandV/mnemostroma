@@ -157,6 +157,58 @@ async def test_reembed_long_text_writes_chunk_vectors_replacing_old(dm):
     assert [r[0] for r in versions] == [NEW]
 
 
+async def test_parts_for_long_notes_that_have_none(dm):
+    from mnemostroma.tools.reembed import add_parts, reembed
+
+    await add_session(dm, "long", 100, "[user]\n" + long_text(6), "b", vec_bytes(), NEW)
+    await add_session(dm, "short", 100, "short note", "b", vec_bytes(), NEW)
+    await add_session(dm, "one_part", 100, "word " * 250, "b", vec_bytes(), NEW)  # long enough to look, not to split
+    await add_session(dm, "done", 100, long_text(6), "b", vec_bytes(), NEW)
+    await dm.save_chunk_vectors("done", [np.full(DIM, 9.0, dtype=np.float32)] * 2, DIM, NEW)
+    assert (await reembed(dm, models(), dry_run=True))["sessions"] == 0  # not stale: the other mode passes them by
+
+    assert (await add_parts(dm, models(), dry_run=True))["sessions"] == 1
+    assert {r[0] for r in await dm.get_all_chunk_vectors(DIM)} == {"done"}
+    embedder = FakeEmbedder()
+    assert (await add_parts(dm, models(embedder)))["sessions"] == 1
+    assert not any("[user]" in text for text in embedder.texts)
+    parts = await dm.get_all_chunk_vectors(DIM)
+    assert sum(r[0] == "long" for r in parts) > 1
+    assert sum(r[0] == "done" for r in parts) == 2
+    assert {r[0] for r in parts} == {"long", "done"}
+    assert (await session_row(dm, "long"))[0] != vec_bytes()  # the mean of the parts, as for a new note
+    assert (await session_row(dm, "short"))[0] == vec_bytes()
+    assert (await add_parts(dm, models(), dry_run=True))["sessions"] == 0  # a second run finds nothing
+
+
+@pytest.mark.parametrize("flags, expected", [([], (False, False)), (["--parts"], (False, True)), (["--parts", "--dry-run"], (True, True))])
+def test_the_flags_choose_the_work(tmp_path, monkeypatch, flags, expected):
+    import mnemostroma.cli.commands as commands
+    import mnemostroma.tools.reembed as tool
+
+    (tmp_path / ".mnemostroma").mkdir()
+    sqlite3.connect(tmp_path / ".mnemostroma" / "mnemostroma.db").close()
+    monkeypatch.setattr(tool.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(commands, "get_daemon_status", lambda: {"status": "stopped"})
+    done = {"sessions": 0, "content": 0, "without_text": 0}
+    chosen = []
+
+    async def work(name, dry_run):
+        chosen.append((dry_run, name == "parts"))
+        return done
+    monkeypatch.setattr(tool, "add_parts", lambda dm, models, dry_run: work("parts", dry_run))
+    monkeypatch.setattr(tool, "reembed", lambda dm, models, dry_run: work("all", dry_run))
+    monkeypatch.setattr(tool.Config, "load", lambda path: None)
+    monkeypatch.setattr(tool, "ModelRegistry", lambda **k: None)
+    monkeypatch.setattr(tool, "DatabaseManager", lambda *a: None)
+
+    async def no_db(*a, **k):
+        return SimpleNamespace(close=lambda: asyncio.sleep(0))
+    monkeypatch.setattr(tool, "init_db", no_db)
+    assert tool.main(flags) == 0
+    assert chosen == [expected]
+
+
 async def test_reembed_content_versions_from_content_raw(dm):
     from mnemostroma.tools.reembed import reembed
 
@@ -267,7 +319,7 @@ def test_reembed_main_makes_verified_backup_and_returns_0(tmp_path, monkeypatch)
     monkeypatch.setattr("mnemostroma.cli.commands.get_daemon_status",
                         lambda *a, **k: {"status": "stopped"})
 
-    async def fake_run(data_dir, dry_run):
+    async def fake_run(data_dir, dry_run, parts=False):
         return {"sessions": 0, "content": 0, "without_text": 0}
 
     monkeypatch.setattr(reembed_mod, "_run", fake_run)

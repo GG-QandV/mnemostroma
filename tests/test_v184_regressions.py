@@ -42,9 +42,6 @@ class _MockCtx:
         self.config.feedback.recalibration_enabled = False
         self.log_writer = AsyncMock()
         self.pending_emotions = []
-        self.conflict_warnings = []
-        self.surfaced_queue = []
-        self.open_loops_queue = []
         self.onnx_baseline_ready = False
         self.onnx_baseline_mb = 0.0
 

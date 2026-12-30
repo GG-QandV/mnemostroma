@@ -5,6 +5,7 @@ No network here. A request carries the whole conversation, and what is new in it
 the last message of the assistant; or it names a ``thread`` the server keeps, and carries only
 what is new. Then the tools called before and the folder are known only from earlier. An exchange is one line of the user with all the words
 that answered it; the result of a tool is a record of its own.
+
 """
 from __future__ import annotations
 

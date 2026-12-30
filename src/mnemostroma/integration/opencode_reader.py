@@ -5,6 +5,7 @@ opencode keeps every conversation, whoever started it and whichever model answer
 its server lists them, latest changed first. The daemon reads that history; nothing runs
 inside opencode and nothing is written to it. The mark of what has been stored moves only
 after the Observer has put an exchange on disk, so the history itself is the queue.
+
 """
 from __future__ import annotations
 

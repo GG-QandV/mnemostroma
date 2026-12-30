@@ -14,6 +14,7 @@ _REQUIRED_TEXT: dict[str, tuple[str, ...]] = {
     "observe_raw": ("session_id", "text"),
     "observe_user": ("text",),
     "outbox_put": ("session_id", "text"),
+    "tool_hints": ("tool", "query"),
 }
 
 

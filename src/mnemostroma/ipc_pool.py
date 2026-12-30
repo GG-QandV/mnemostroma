@@ -108,7 +108,7 @@ class IPCPool:
     Usage:
         pool = IPCPool("~/.mnemostroma/daemon.sock", size=4)
         await pool.start()
-        result = await pool.call("ctx_active", {})
+        result = await pool.call("daemon_status", {})
         await pool.stop()
     """
 

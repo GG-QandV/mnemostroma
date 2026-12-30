@@ -109,7 +109,7 @@ class ConductorProxy:
         for uid, urgency_obj in self.ctx.urgency_index.items():
             if urgency_obj.get("expired"): continue
             
-            title = urgency_obj.get("title", uid)
+            title = urgency_obj.get("value") or uid
             dts = urgency_obj.get("deadline_ts")
             if dts:
                 dt_str = datetime.fromtimestamp(dts).isoformat()

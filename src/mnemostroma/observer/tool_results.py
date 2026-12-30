@@ -4,6 +4,7 @@
 It is not said by the user or the agent: a page that reads "we decided" decides nothing.
 So it gets no tags, anchors or conflicts and stays out of the recent sessions, which it
 would push out of memory within hours. It is kept as content, found by meaning.
+
 """
 from __future__ import annotations
 

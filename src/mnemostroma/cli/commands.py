@@ -425,6 +425,7 @@ def _install_models(manifest_path: Path, force: bool = False):
         print("       Run: pip install huggingface-hub")
         sys.exit(1)
 
+    from mnemostroma.models.integrity import recorded_hashes, sha256_of
     manifest = _load_manifest(manifest_path)
     bundles = manifest.get("download_bundles", {})
 
@@ -451,6 +452,7 @@ def _install_models(manifest_path: Path, force: bool = False):
 
         print(f"  [{name}]  {description}  (~{size_mb} MB)")
 
+        hashes = recorded_hashes(bundle)
         if files and not force and all((local_dir / f).exists() for f in files):
             print("    ✓ already installed, skipping\n")
             continue
@@ -475,7 +477,12 @@ def _install_models(manifest_path: Path, force: bool = False):
                     subfolder=hf_subfolder,
                     filename=hf_filename,
                     local_dir=str(local_dir),
+                    revision=bundle.get("revision"),
+                    force_download=dest.exists(),
                 )
+                if filename in hashes and sha256_of(dest) != hashes[filename]:
+                    dest.unlink()
+                    raise RuntimeError("the file is not the published one, removed")
                 print("done")
             except Exception as e:
                 err_msg = str(e)

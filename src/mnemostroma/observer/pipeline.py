@@ -112,44 +112,12 @@ async def observer_pipeline(
             session_id,
         )
 
-    # 3. Anchor Guardian & Surfacing (Phase 11.A/C/E)
-    if embedding_f32 is not None and (
-        ctx.config.anchor_guardian.enabled
-        or ctx.config.associative_surfacing.enabled
-        or ctx.config.open_loop.enabled
-        or ctx.config.experience.layer_enabled
-    ):
-        if ctx.config.experience.layer_enabled:
-            from ..subconscious.evaluator import subconscious_evaluate
-            eval_res = subconscious_evaluate(embedding_f32, ctx.experience_index, ctx.config, int(time.time()))
-            if eval_res:
-                ctx.subconscious_signals.append(eval_res)
-
-        tasks = []
-        if ctx.config.anchor_guardian.enabled:
-            from ..subconscious.guardian import anchor_guardian
-            tasks.append(anchor_guardian(embedding_f32, ctx, 
-                                       threshold=ctx.config.anchor_guardian.threshold,
-                                       cooldown_sec=ctx.config.anchor_guardian.cooldown_sec))
-        if ctx.config.associative_surfacing.enabled:
-            from ..subconscious.surfacing import associative_scan
-            tasks.append(associative_scan(embedding_f32, ctx,
-                                        anchor_threshold=ctx.config.associative_surfacing.anchor_threshold,
-                                        session_threshold=ctx.config.associative_surfacing.session_threshold,
-                                        max_results=ctx.config.associative_surfacing.max_results))
-        if ctx.config.open_loop.enabled:
-            from ..subconscious.guardian import scan_open_loops
-            tasks.append(scan_open_loops(embedding_f32, ctx,
-                                       threshold=ctx.config.open_loop.threshold,
-                                       cooldown_sec=ctx.config.open_loop.cooldown_sec,
-                                       max_results=ctx.config.open_loop.max_results))
-        
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        for i, res in enumerate(results):
-            if isinstance(res, Exception): continue
-            if i == 0 and ctx.config.anchor_guardian.enabled: ctx.conflict_warnings.extend(res)
-            elif i == 1 and ctx.config.associative_surfacing.enabled: ctx.surfaced_queue.extend(res)
-            elif i == 2 and ctx.config.open_loop.enabled: ctx.open_loops_queue.extend(res)
+    # 3. Experience signal
+    if embedding_f32 is not None and ctx.config.experience.layer_enabled:
+        from ..subconscious.evaluator import subconscious_evaluate
+        eval_res = subconscious_evaluate(embedding_f32, ctx.experience_index, ctx.config, int(time.time()))
+        if eval_res:
+            ctx.subconscious_signals.append(eval_res)
 
     # 4. Marker (Step 2)
     source_type = getattr(pctx, 'source_type', SourceType.USER) or SourceType.AGENT

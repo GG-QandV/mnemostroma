@@ -176,6 +176,20 @@ async def test_error_page_is_an_answer_only_when_asked(monkeypatch):
     assert watchdog._daemon_http_alive(any_status=True) is True
 
 
+async def test_pause_of_the_event_loop_is_reported_and_survived(monkeypatch, caplog):
+    from mnemostroma import conductor as module
+    ended = []
+    monkeypatch.setattr(module._os, "_exit", ended.append)
+    clock = iter([0.0, 23.5, 23.5, 26.5, 26.5])  # 23.5 s instead of 3, then an ordinary check
+    monkeypatch.setattr(module, "_time", SimpleNamespace(monotonic=lambda: next(clock)))
+    sleep = AsyncMock(side_effect=[None, None, asyncio.CancelledError])
+    monkeypatch.setattr(module, "asyncio", SimpleNamespace(sleep=sleep))
+    with caplog.at_level(logging.INFO), pytest.raises(asyncio.CancelledError):
+        await Conductor()._loop_monitor()
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [("WARNING", "Event loop was blocked for 20.5s")]
+    assert ended == []
+
+
 # ── IPC pool ──────────────────────────────────────────────────────────────────
 
 @pytest.fixture

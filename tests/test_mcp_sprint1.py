@@ -557,4 +557,4 @@ class TestConfigAndProxyIntegration:
             tracking_call,
         )
         client.get("/mcp-config")
-        assert "ctx_active" in calls
+        assert calls == ["daemon_status"]

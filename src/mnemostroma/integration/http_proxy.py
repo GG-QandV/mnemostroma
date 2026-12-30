@@ -382,7 +382,7 @@ async def health(request: Request) -> Response:
     Code would lose its connection because the daemon is being restarted."""
     try:
         # Less than the watchdog gives us: it must not take a stuck daemon for a stuck proxy.
-        await asyncio.wait_for(_pool.call("ctx_active", {}), _HEALTH_DAEMON_SEC)
+        await asyncio.wait_for(_pool.call("daemon_status", {}), _HEALTH_DAEMON_SEC)
         daemon = True
     except Exception as e:
         logger.info("health: daemon unreachable: %r", e)

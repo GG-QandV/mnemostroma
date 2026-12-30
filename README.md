@@ -58,7 +58,7 @@ Your Agent
     │     Agent never writes memory — Observer does it silently
     │
     ├── AGENT TOOLS (read-only, via MCP)
-    │     ctx_semantic()  → find by meaning          ~20ms
+    │     ctx_semantic()  → find by meaning         ~0.2 s
     │     ctx_anchors()   → decisions, deadlines    <0.1ms
     │     ctx_search()    → find by tags            <0.1ms
     │     ctx_bridge()    → session handoff packet  <0.01ms
@@ -455,16 +455,16 @@ Core dependencies: `onnxruntime, tokenizers, numpy, lz4, aiosqlite`
 - `ctx_anchors(type)`: Subconscious anchors (decisions, facts, deadlines)
 - `ctx_precision(type)`: Exact data (links, formulas, quotes)
 - `ctx_bridge()`: Structured context handoff packet for next agent
-- `content_search(query)`: Semantic search over artifacts (code, docs)
+- `content_search(query)`: Semantic search over artifacts (code, docs). With `tool_hints.enabled` it adds up to three earlier decisions on the subject
 - `content_raw(id, version)`: Full source retrieval (expensive)
 - `content_history(id)`: Version lineage and change log
 
 **Navigation (4):**
 
-- `ctx_semantic(query)`: Meaning-based search (MatrixSearch ANN, ~20ms)
+- `ctx_semantic(query, after, before)`: Search by meaning and words (about 0.2 s in a memory of 8000 notes). `after` and `before` are optional dates, both days included: `after="2026-12-14", before="2026-12-14"` looks only at that day
 - `ctx_get(id)`: Retrieve specific session by ID
 - `ctx_search(tags)`: Tag-based search (precise, multi-language)
-- `ctx_recent(n)`: Temporally ordered recent sessions (Repo-backed)
+- `ctx_recent(days, after, before)`: Sessions of the last days, or between two dates
 
 > [!NOTE]
 > `ctx_active` is removed — current context is injected via `<memorycontext>` in the system prompt automatically. `ctx_urgent` is merged into `ctx_anchors(type="deadline")`. `ctx_load` is daemon-internal only.
@@ -935,7 +935,7 @@ MANDATORY — session start:
   If empty or stale → call ctx_semantic("current task context")
 
 MANDATORY — when user references any past work, decision, or blocker:
-  → ctx_semantic(query)          // meaning-based, ~20ms
+  → ctx_semantic(query)          // meaning-based; for a day pass after/before
   → ctx_anchors(type="decision") // exact decisions, <0.1ms
   → ctx_search(tags)             // tag-based, precise
 

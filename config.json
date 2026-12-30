@@ -27,9 +27,10 @@
         "weight_temporal": 0.3,
         "weight_importance": 0.2,
         "temporal_decay_lambda": 0.05,
-        "weight_relevance_search": 0.6,
-        "weight_temporal_search": 0.3,
-        "weight_importance_search": 0.1
+        "weight_relevance_search": 0.80,
+        "weight_temporal_search": 0.13,
+        "weight_importance_search": 0.07,
+        "expired_factor_search": 0.9
     },
     "importance": {
         "weight_critical": 1.0,
@@ -235,6 +236,15 @@
         "port": 8765,
         "port_extension": 8766,
         "host": "127.0.0.1"
+    },
+    "tool_hints": {
+        "enabled": false,
+        "tools": ["content_search"],
+        "threshold": 0.5,
+        "max_items": 3,
+        "cooldown_sec": 3600,
+        "min_age_sec": 21600,
+        "decision_chars": 800
     },
     "http_read": {
         "autostart": true,

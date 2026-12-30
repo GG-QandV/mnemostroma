@@ -35,13 +35,26 @@ def _closeness(distances: list[float], nearest: int | None = None) -> np.ndarray
     return np.clip((far - d) / (far - near), 0.0, 1.0)
 
 
+def _stretched(scores: list[float]) -> np.ndarray:
+    """Raw reranker scores (logits) rescaled to 0 (worst of the query) .. 1 (best).
+
+    A sigmoid puts nearly all of them close to 1, and their average with the closeness
+    then halves the differences between the candidates. A spread below one logit says
+    little and is not blown up.
+    """
+    s = np.asarray(scores, dtype=np.float64)
+    return (s - s.min()) / max(s.max() - s.min(), 1.0) if len(s) else s
+
+
 def _query_stems(query: str) -> list[str]:
     """Distinct words of the query; long ones lose their ending so that inflected forms match."""
     words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2]
     return list(dict.fromkeys(w[:-2] if len(w) > 5 else w for w in words))[:_MAX_QUERY_WORDS]
 
 
-async def _word_matches(query: str, ctx: SystemContext) -> dict[str, float]:
+async def _word_matches(
+    query: str, ctx: SystemContext, window: tuple[float, float] | None = None,
+) -> dict[str, float]:
     """Sessions that contain the words of the query, with a relevance of 0..1.
 
     The share of matched words counts squared: a text with one common word must not
@@ -51,7 +64,7 @@ async def _word_matches(query: str, ctx: SystemContext) -> dict[str, float]:
     if not stems or not ctx.persistence:
         return {}
     match = " OR ".join(f'"{s}"*' if len(s) > 3 else f'"{s}"' for s in stems)
-    rows = await ctx.persistence.search_session_words(match, _WORD_HITS)
+    rows = await ctx.persistence.search_session_words(match, _WORD_HITS, *([window] if window else []))
     if not rows:
         return {}
     best = max(score for _, score, _ in rows) or 1.0
@@ -92,7 +105,8 @@ async def semantic_search(
     query: str,
     ctx: SystemContext,
     k: int = 20,
-    top_n: int = 5
+    top_n: int = 5,
+    window: tuple[float, float] | None = None,
 ) -> list[SessionBrief]:
     """Hybrid search: nearest vectors and matching words, then reranking.
     
@@ -101,6 +115,7 @@ async def semantic_search(
         ctx: System context.
         k: Number of candidates from KNN.
         top_n: Number of final results after reranking.
+        window: Only sessions made at window[0] or later and before window[1].
         
     Returns:
         List[SessionBrief]: Top-N ranked results.
@@ -123,9 +138,15 @@ async def semantic_search(
 
     # 2. KNN Search in HNSW — lock prevents race with concurrent add_items
     labels, distances = [], []
+    only: dict[str, set[int]] = {}
+    if window:
+        inside = {sid for sid, b in ctx.ram_index.items() if window[0] <= b.created_at < window[1]}
+        if ctx.persistence:
+            inside |= await ctx.persistence.session_ids_between(window)
+        only["allowed"] = {label for label, sid in ctx.id_to_sid.items() if sid in inside}
     async with ctx.index_lock:
         if ctx.session_index.get_current_count():  # knn_query raises on an empty index
-            labels, distances = ctx.session_index.knn_query(query_vector, k=k)
+            labels, distances = ctx.session_index.knn_query(query_vector, k=k, **only)
     
     # Map labels back to session_ids (deduplicate — same sid may have multiple HNSW labels).
     # Each candidate keeps its own distance so skipped labels cannot shift the rest.
@@ -135,7 +156,7 @@ async def semantic_search(
         if sid and sid not in nearest:
             nearest[sid] = float(distance)
 
-    words = await _word_matches(query, ctx)
+    words = await _word_matches(query, ctx, window)
     found = [*nearest, *(sid for sid in words if sid not in nearest)]
 
     # Most of the memory is on disk; hits outside RAM are read without caching them there.
@@ -154,9 +175,9 @@ async def semantic_search(
         
     # 3. Relevance: the better of vector closeness and word match, averaged with the
     # reranker when there is one. The reranker is an English model and close to noise on
-    # other languages, so it must not decide alone. On 224 queries against a real, mostly
-    # Russian memory: for four words of a session the right one is in the top 5 in about
-    # 100% of cases (25% without words), and queries whose words mislead lose nothing.
+    # other languages, so it must not decide alone. On 342 queries made of the words of a
+    # real, mostly Russian memory the right note is among the candidates in 95-97% and in
+    # the final top 5 in 93-95% of cases.
     n_nearest = sum(b.session_id in nearest for b in candidates)
     relevances = np.maximum(
         _closeness(candidate_distances, n_nearest),
@@ -167,9 +188,7 @@ async def semantic_search(
         raw_scores = await asyncio.get_running_loop().run_in_executor(
             None, ctx.models.reranker.score, query, texts
         )
-        # score() returns raw logits in candidate order; the sigmoid maps them to 0..1.
-        reranked = 1.0 / (1.0 + np.exp(-np.asarray(raw_scores, dtype=np.float64)))
-        relevances = (relevances + reranked) / 2
+        relevances = (relevances + _stretched(raw_scores)) / 2  # both in candidate order
 
     # KNN/HNSW Log (Privacy-conscious: no full query text)
     
