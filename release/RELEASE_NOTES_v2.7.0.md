@@ -38,7 +38,11 @@ Follow `UPGRADE.md`. Worth knowing:
 
 ## Tests
 
-The full test suite (3097 tests) and a clean installation passed on Linux. For Windows and macOS only this was checked: every direct dependency has a ready package
-for Python 3.12–3.14 (on Intel Macs for 3.12 and 3.13).
+The full test suite (3097 tests) and a clean installation passed on Linux. On Windows Server 2025, Windows 11 (ARM) and
+macOS (Apple Silicon and Intel) the installation, writing, search, restart and update passed.
 
-**Not tested:** running this version on Windows and macOS (the last full check there was 2.6.13), and memory use there.
+On Windows the removal left the task "Mnemostroma Direct" in the Task Scheduler. This was fixed on 2027-01-02; the scripts
+are always downloaded in their current version.
+
+**Not tested:** a clean installation on Apple Silicon (the update from 2.6.13 passed there), Windows 10, memory use on
+Windows and macOS, start after a real reboot.
