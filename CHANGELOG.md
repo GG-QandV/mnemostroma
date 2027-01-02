@@ -1,3 +1,11 @@
+## 2.7.1 — 2027-01-02
+
+### Changed
+- The NER model leaves the memory after ten minutes without new messages and comes back with the next one, which takes about a second longer. `resources.ner_idle_unload_min` sets the minutes, 0 keeps the model loaded.
+
+### Fixed
+- Windows: the removal left the task "Mnemostroma Direct" in the Task Scheduler (already in the published scripts).
+
 ## 2.7.0 — 2027-01-02
 
 Conversations of opencode and Claude Code are recorded, full texts are kept for good, the search finds older notes, and

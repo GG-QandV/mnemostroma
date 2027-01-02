@@ -22,6 +22,8 @@ class ResourcesConfig:
     onnx_inter_threads: int = 2
     onnx_intra_threads: int = 2
     hydration_session_limit: int = 500
+    # Minutes without work after which the NER model leaves the memory; 0 keeps it.
+    ner_idle_unload_min: float = 10
     ram_budget_mb: float = 750.0
 
 @dataclass(frozen=True)

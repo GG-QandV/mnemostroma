@@ -143,6 +143,10 @@ class ModelRegistry:
             self._reranker = TinyBERTReranker(path, tok_path)
         return self._reranker
 
+    def release_idle_ner(self, seconds: float) -> bool:
+        """Free the NER model if it was not used for ``seconds``. Never loads it."""
+        return self._ner is not None and self._ner.release_if_idle(seconds)
+
     def close(self):
         """Release all engine resources."""
         if self._pool:

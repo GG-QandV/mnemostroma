@@ -242,6 +242,10 @@ class HybridNER:
                 return True
         return False
 
+    def release_if_idle(self, seconds: float) -> bool:
+        """Free an unused GLiNER until the next text. BertNER stays as it is."""
+        return self._engine == "gliner" and self._model.release_if_idle(seconds)
+
     def close(self, *, shutdown: bool = False) -> None:
         """Release resources. Shutdown-only.
 

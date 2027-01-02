@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
 from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
+from ..core.allocator import return_free_memory
 from . import footprint
 from .gliner_decode import decode_spans, spans_to_entities, stitch_adjacent_spans
 
@@ -159,13 +162,25 @@ class GLiNEREngine:
         if disable_prepacking:
             opts.add_session_config_entry("session.disable_prepacking", "1")
 
+        self._opts = opts
+        self._tokenizer_path = str(tokenizer_path)
         self._footprint_key = f"gliner:{self._model_path}"
+        self._lock = threading.Lock()  # one run at a time, and never a release during a run
+        self._closed = False
+        self._last_used = time.monotonic()
+        self._open()
+        logger.info(
+            "gliner.create | model=%s max_width=%d opt=%s",
+            Path(self._model_path).name, max_width, level_name,
+        )
+
+    def _open(self) -> None:
         with footprint.measure(self._footprint_key):
-            self.session = ort.InferenceSession(
-                self._model_path, opts, providers=["CPUExecutionProvider"]
+            session = ort.InferenceSession(
+                self._model_path, self._opts, providers=["CPUExecutionProvider"]
             )
 
-        graph_inputs = {i.name for i in self.session.get_inputs()}
+        graph_inputs = {i.name for i in session.get_inputs()}
         missing = set(EXPECTED_INPUTS) - graph_inputs
         if missing:
             # Feeding a differently-exported graph produces plausible spans rather
@@ -176,11 +191,23 @@ class GLiNEREngine:
                 f"export ({', '.join(EXPECTED_INPUTS)})."
             )
 
-        self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        logger.info(
-            "gliner.create | model=%s max_width=%d opt=%s",
-            Path(self._model_path).name, max_width, level_name,
-        )
+        self.tokenizer = Tokenizer.from_file(self._tokenizer_path)
+        self.session = session  # last: with a session the engine is ready
+
+    def release_if_idle(self, seconds: float) -> bool:
+        """Free the model unless it was used lately; the next text loads it again (about a second)."""
+        if not self._lock.acquire(blocking=False):
+            return False  # it is working right now
+        try:
+            if self.session is None or time.monotonic() - self._last_used < seconds:
+                return False
+            self.session = self.tokenizer = None
+            footprint.release(self._footprint_key)
+        finally:
+            self._lock.release()
+        return_free_memory()
+        logger.info("gliner.release | idle for %.0f min", seconds / 60)
+        return True
 
     def extract_entities(
         self,
@@ -189,6 +216,13 @@ class GLiNEREngine:
         threshold: float | None = None,
     ) -> list[dict]:
         """Entity dicts in the same shape `HybridNER.extract_entities` returns."""
+        with self._lock:
+            try:
+                return self._extract(text, entity_types, threshold)
+            finally:
+                self._last_used = time.monotonic()
+
+    def _extract(self, text: str, entity_types: list[str], threshold: float | None) -> list[dict]:
         if not text.strip() or not entity_types:
             return []
 
@@ -198,6 +232,13 @@ class GLiNEREngine:
 
         prompt = build_prompt(entity_types, self._ent_token, self._sep_token)
         sequence = prompt + [w for w, _, _ in words]
+
+        if self.session is None:
+            if self._closed:
+                raise RuntimeError("GLiNER engine is closed")
+            started = time.monotonic()
+            self._open()
+            logger.info("gliner.reload | %.1fs", time.monotonic() - started)
 
         self.tokenizer.enable_truncation(max_length=self._max_length)
         encoded = self.tokenizer.encode(sequence, is_pretokenized=True)
@@ -234,5 +275,6 @@ class GLiNEREngine:
         return spans_to_entities(spans, [(s, e) for _, s, e in words[:num_words]], text)
 
     def close(self) -> None:
+        self._closed = True
         self.session = None
         footprint.release(self._footprint_key)

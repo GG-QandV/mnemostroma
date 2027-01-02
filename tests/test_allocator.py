@@ -60,6 +60,25 @@ def test_nothing_is_called_on_other_systems(monkeypatch, platform):
     assert allocator.return_large_blocks() is False
 
 
+@pytest.mark.parametrize("platform, asked", [
+    ("linux", [("malloc_trim", 0)]), ("darwin", [("malloc_zone_pressure_relief", None, 0)]), ("win32", [])])
+def test_free_memory_is_returned_the_way_of_the_system(monkeypatch, platform, asked):
+    calls = []
+    libc = SimpleNamespace(malloc_trim=lambda *a: calls.append(("malloc_trim", *a)),
+                           malloc_zone_pressure_relief=lambda *a: calls.append(("malloc_zone_pressure_relief", *a)))
+    monkeypatch.setattr(allocator.sys, "platform", platform)
+    monkeypatch.setattr(allocator.ctypes, "CDLL", lambda *_: libc)
+    allocator.return_free_memory()
+    assert calls == asked
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_a_library_without_the_call_is_no_error(monkeypatch, platform):
+    monkeypatch.setattr(allocator.sys, "platform", platform)
+    monkeypatch.setattr(allocator.ctypes, "CDLL", lambda *_: SimpleNamespace())
+    allocator.return_free_memory()
+
+
 @pytest.mark.parametrize("libc", [SimpleNamespace(mallopt=lambda *_: pytest.fail("musl")), OSError("no libc")])
 def test_other_linux_libraries_are_left_alone(monkeypatch, libc):
     def opened(_):

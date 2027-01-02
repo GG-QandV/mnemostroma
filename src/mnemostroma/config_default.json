@@ -20,6 +20,7 @@
         "db_growth_budget_mb_per_day": 2.0,
         "onnx_inter_threads": 2,
         "onnx_intra_threads": 2,
+        "ner_idle_unload_min": 10,
         "hydration_session_limit": 500
     },
     "score": {

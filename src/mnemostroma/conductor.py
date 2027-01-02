@@ -281,6 +281,7 @@ class Conductor:
             spawn(self._loop_monitor(), "loop_monitor"),
             spawn(self._outbox_worker(), "outbox_worker"),
             spawn(self._cleanup_loop(), "outbox_cleanup"),
+            spawn(self._release_idle_ner(), "ner_idle"),
         ]
 
         # UI Auto-start
@@ -656,6 +657,19 @@ class Conductor:
             await asyncio.sleep(0.5)
 
     # ── Cleanup loop ──────────────────────────────────────────────────
+    async def _release_idle_ner(self, check_every: float = 60) -> None:
+        """The NER model takes about 300 MB and is needed only while somebody is writing."""
+        idle = self.ctx.config.resources.ner_idle_unload_min * 60
+        if idle <= 0:
+            return
+        loop = asyncio.get_running_loop()
+        while not self._stopping:
+            await asyncio.sleep(check_every)
+            try:
+                await loop.run_in_executor(None, self.ctx.models.release_idle_ner, idle)
+            except Exception as e:
+                logger.warning("the idle NER model was not released: %s", e)
+
     async def _cleanup_loop(self) -> None:
         while True:
             await asyncio.sleep(86400)

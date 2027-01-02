@@ -1,3 +1,11 @@
+## v2.7.1
+
+### The NER model leaves the memory when nobody is writing
+
+The model that recognises names, technologies and dates is unloaded after ten minutes without new messages and comes back
+with the next one, which takes about a second longer. Nothing to change in the settings. To keep it loaded, set
+`resources.ner_idle_unload_min` to 0 in `config.json` and restart the daemon.
+
 ## v2.7.0
 
 ### Full texts are kept, the database grows faster
@@ -153,8 +161,8 @@ Back up first, then update the package and the service files:
 ```bash
 mnemostroma tunnel stop
 mnemostroma off
-cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.7.0
-~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.7.0"
+cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.7.1
+~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.7.1"
 mnemostroma service install     # keeps a .bak of unit files that differ
 mnemostroma db-dump-time 24     # one copy of the database a day
 mnemostroma on

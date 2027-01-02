@@ -66,6 +66,10 @@ class NERObserver:
             logger.error(f"HybridNER extraction failed: {e}")
             raise
 
+    def release_if_idle(self, seconds: float) -> bool:
+        """Free the model if no text has needed it for ``seconds``; it comes back by itself."""
+        return self.model.release_if_idle(seconds)
+
     def unload(self) -> None:
         """Release ONNX session after observer run to free ~200 MB in idle.
 
