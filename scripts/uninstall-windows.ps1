@@ -43,7 +43,7 @@ Write-Host ""
 # -- Read manifest ------------------------------------------------------------
 
 $manifest   = $null
-$tasks      = @("Mnemostroma Daemon", "Mnemostroma Proxy", "Mnemostroma Watchdog")
+$tasks      = @("Mnemostroma Daemon", "Mnemostroma Direct", "Mnemostroma Proxy", "Mnemostroma Watchdog")
 $scriptsDir = "$mnemoDir\venv\Scripts"
 
 if (Test-Path $manifestPath) {

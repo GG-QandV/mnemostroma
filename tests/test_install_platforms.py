@@ -121,6 +121,14 @@ def test_windows_uninstaller_saves_first_and_tells_the_truth():
     assert text.rstrip().endswith("if ($failed) { exit 1 }")
 
 
+@pytest.mark.parametrize("script, lists", [("uninstall-windows.ps1", 1), ("install-windows.ps1", 2)])
+def test_windows_scripts_know_every_task(script, lists):
+    """2.7.0 left the task of a new service behind after the removal."""
+    text = (ROOT / "scripts" / script).read_text(encoding="utf-8")
+    found = [re.findall(r'"([^"]+)"', names) for names in re.findall(r'asks\s*= @\(("Mnemostroma [^)]+)\)', text)]
+    assert found == [[autostart._task(name) for name in autostart._SERVICES]] * lists
+
+
 def test_windows_installer_stops_the_daemon_before_pip():
     text = (ROOT / "scripts" / "install-windows.ps1").read_text(encoding="utf-8")
     assert text.index("& $venvMnemo off") < text.index("-m venv --clear") < text.index("-m pip install")

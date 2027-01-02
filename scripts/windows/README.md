@@ -30,7 +30,7 @@ cd C:\path\to\mnemostroma
 This will:
 1. Create `%USERPROFILE%\.mnemostroma\venv` with Python 3.12, 3.13 or 3.14 and install Mnemostroma
 2. Run `mnemostroma setup` (config, models, certificates)
-3. Register the tasks "Mnemostroma Daemon", "Mnemostroma Proxy" and "Mnemostroma Watchdog" and start them
+3. Register the tasks "Mnemostroma Daemon", "Mnemostroma Direct", "Mnemostroma Proxy" and "Mnemostroma Watchdog" and start them
 
 With Mnemostroma already installed, `mnemostroma service install` does step 3 alone.
 

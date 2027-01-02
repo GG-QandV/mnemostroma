@@ -359,7 +359,7 @@ if ($exeSource) {
     New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
 
     # Remove old Task Scheduler tasks if present to avoid conflicts
-    $oldTasks = @("Mnemostroma Daemon", "Mnemostroma Proxy", "Mnemostroma Watchdog")
+    $oldTasks = @("Mnemostroma Daemon", "Mnemostroma Direct", "Mnemostroma Proxy", "Mnemostroma Watchdog")
     foreach ($taskName in $oldTasks) {
         try {
             Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue | Out-Null
@@ -401,7 +401,7 @@ if (-not $serviceRegistered) {
     if ($LASTEXITCODE -ne 0) {
         Exit-WithError "failed_autostart" "Autostart was not registered (exit code $LASTEXITCODE). Start by hand: mnemostroma on"
     }
-    $manifest.tasks = @("Mnemostroma Daemon", "Mnemostroma Proxy", "Mnemostroma Watchdog")
+    $manifest.tasks = @("Mnemostroma Daemon", "Mnemostroma Direct", "Mnemostroma Proxy", "Mnemostroma Watchdog")
 }
 
 
