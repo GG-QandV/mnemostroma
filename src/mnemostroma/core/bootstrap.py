@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 
 from mnemostroma.conductor import Conductor
+from mnemostroma.core.allocator import return_large_blocks
 from mnemostroma.core.lifecycle import register_signal_handlers
 
 logger = logging.getLogger(__name__)
@@ -14,6 +15,7 @@ async def bootstrap(
     model_dir: str | Path
 ) -> Conductor:
     """Bootstrap the daemon, initialize layers and spawn background workers."""
+    return_large_blocks()
     conductor = Conductor()
     
     logger.info("Initializing Mnemostroma Daemon...")

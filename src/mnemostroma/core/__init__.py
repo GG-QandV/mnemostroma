@@ -117,10 +117,13 @@ class ModelRegistry:
                 raise RuntimeError("models manifest entry 'ner' has no tokenizer_path")
             path = self._resolve_model_path(m_def.path)
             tok_path = self._resolve_model_path(m_def.tokenizer_path)
+            # Without a limit ONNX Runtime takes every core: slower, and five times the CPU time.
+            threads = {"intra_threads": self.config.resources.onnx_intra_threads} if m_def.engine == "gliner" else {}
             self._ner = GLiNERObserver(
                 path,
                 tok_path,
                 engine=m_def.engine,
+                **threads,
                 entity_types=m_def.entity_types,
                 graph_optimization_level=m_def.graph_optimization_level,
                 disable_prepacking=m_def.disable_prepacking,

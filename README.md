@@ -2,14 +2,14 @@
 
 ### The memory layer for AI agents
 
-![Version](https://img.shields.io/badge/version-v2.6.14-blue)
+![Version](https://img.shields.io/badge/version-v2.7.0-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![Tests](https://img.shields.io/badge/tests-1899%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-FSL--1.1--MIT-lightgrey)
 
 > *μνήμη (mnḗmē, memory) + στρῶμα (strôma, layer) — the substrate everything rests on.*
 
-> **v2.6.14 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.7.0 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 > **NEW:** Gateway Provider Dispatch — OpenAI-compatible non-streaming Chat Completions with memory injection, observation, admission control and response normalization. See [GATEWAY_PROVIDER.md](./docs/GATEWAY_PROVIDER.md).
 
 ---
@@ -44,7 +44,7 @@ Every time you work with an AI agent, Mnemostroma:
 
 A dual-stream async pipeline (Observer + Content) backed by 5 memory layers and
 a Formal Hexagonal Architecture — strictly decoupled via Ports and Repository Adapters
-(SessionRepo, PrecisionRepo) over SQLite WAL. All in ~100MB RAM working (daemon RSS at ~200 sessions) / 1050MB peak budget, ~0.2 s search.
+(SessionRepo, PrecisionRepo) over SQLite WAL. All in ~700 MB of RAM with the models loaded (measured on Linux, 770 MB at the peak), ~0.2 s search.
 
 ---
 
@@ -146,14 +146,13 @@ No prompting tricks. No copy-pasting logs. The agent just knows.
 
 ## Memory model
 
-Mnemostroma doesn't archive — it **dissolves**.
+What comes up by itself **dissolves** with time. The full text stays on your disk and can be searched.
 
 ```
 Day 1:    Full detail — brief, anchors, precision data, embedding
 Week:     Detail fades — precision moves to SQLite
-Month:    Brief + tags + anchors remain
-Year:     Brief + embedding only
-Decade:   Embedding only — the shape of memory without content
+Month:    Anchors shrink to one line, unless used again
+Always:   Full text, brief, tags and embedding — found when you search
 ```
 
 What you use stays vivid. What you don't fades gradually.
@@ -165,7 +164,7 @@ This is not a database with TTL. This is how human memory works.
 
 ## Status
 
-**Current:** v2.6.14 | 2026-12-27
+**Current:** v2.7.0 | 2027-01-02
 
 | Component | Status |
 |---|---|
@@ -202,7 +201,7 @@ This is not a database with TTL. This is how human memory works.
 sudo dnf install -y git-core python3.14
 ```
 
-> **v2.6.14 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
+> **v2.7.0 is stable.** **NEW in v2.5.0:** HTTP Read Adapter (port 8762) — ultra-low latency REST endpoint for CLI/scripts/browsers. See [TRANSPORT_COMPARISON_v2.5.md](./docs/integration/TRANSPORT_COMPARISON_v2.5.md).
 
 ---
 
@@ -442,9 +441,9 @@ No torch. No transformers. No LangChain. No Docker. No Redis. No cloud.
 | multilingual-e5-small INT8 | ~117 MB                            | Session & content embedder (384d) |
 | distilbert-ner INT8        | ~60 MB                             | HybridNER                         |
 | TinyBERT-L-2-v2 INT8       | ~7 MB                              | Reranker (lazy)                   |
-| **Total working set**      | **~300 MB disk · ~100 MB RAM working / 1050 MB peak** |
+| **Total working set**      | **~300 MB disk · ~700 MB RAM with the models loaded** |
 
-Core dependencies: `onnxruntime, tokenizers, numpy, lz4, aiosqlite`
+Core dependencies: `onnxruntime, tokenizers, sentencepiece, numpy, lz4, aiosqlite`
 
 ---
 
@@ -867,7 +866,7 @@ Mnemostroma writes local diagnostic logs to `logs.db`.
 | -------------------- | ---------------------- | ----------------- | ----------------- | ------------- |
 | Architecture         | RAM-first sidecar      | LLM-managed pages | Server + Postgres | Cloud API     |
 | Retrieval latency    | **~0.2 s**             | ~200ms            | ~100ms            | **1.44s p95** |
-| RAM overhead         | ~100MB working · 1050MB peak | ~2GB+             | ~1GB+             | Cloud         |
+| RAM overhead         | ~700 MB, models included | ~2GB+             | ~1GB+             | Cloud         |
 | Offline              | **Yes**                | Partial           | No                | No            |
 | GPU required         | **No**                 | Yes               | No                | Cloud         |
 | Framework dependency | **None**               | LangChain         | LangChain         | SDK           |
@@ -922,7 +921,7 @@ Cloud Sync, Subconscious Layer (personalized models), Shared Experience, and Tea
 ---
 
 *Mnemostroma — the memory layer for AI agents*
-*offline · ~100MB working / 1050MB peak · ~0.2 s · 3278 tests · v2.6.14*
+*offline · ~700 MB RAM · ~0.2 s · 3500+ tests · v2.7.0*
 
 # [mnemostroma-protocol]
 

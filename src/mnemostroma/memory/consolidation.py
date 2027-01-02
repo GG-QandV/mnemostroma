@@ -200,6 +200,9 @@ class ConsolidationWorker:
           3 = bedrock (key_facts = 0, brief only — anchor never deleted)
 
         Trigger: days_since_last_access >= threshold_days AND NOT user_pin
+
+        Only the anchor shrinks. The full text of the session is kept for good: without
+        it the search finds half as many of the right notes.
         """
         if not getattr(self.ctx, 'anchor_index', None):
             return 0
@@ -231,10 +234,6 @@ class ConsolidationWorker:
             # Persist change to SQLite
             if self.ctx.persistence:
                 await self.ctx.persistence.save_anchor(anchor)
-
-            # Nullify content_full at Skeleton level (decay_level >= 2) to reduce storage
-            if anchor.decay_level >= 2 and self.ctx.persistence:
-                await self.ctx.persistence.null_content_full(anchor.anchor_id)
 
             logger.debug(
                 "anchor.decay | id=%s level=%d facts=%d inactive_days=%.1f",

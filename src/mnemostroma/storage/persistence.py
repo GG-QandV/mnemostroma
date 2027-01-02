@@ -6,7 +6,7 @@ Encapsulates all SQLite access behind two explicit write paths:
   Path 1 — enqueue_session():  queued, 5-second batch cycle.
             Sessions can tolerate up to 5-second loss on crash.
 
-  Path 2 — save_anchor() / save_experience() / null_content_full():
+  Path 2 — save_anchor() / save_experience():
             guaranteed immediate await.
             These are sacred writes — NEVER lost, pipeline blocks until done.
 
@@ -110,19 +110,6 @@ class PersistenceLayer:
             emotion_negative=emotion_negative,
             emotion_intensity_sum=emotion_intensity_sum,
         )
-
-    async def null_content_full(self, session_id: str) -> None:
-        """Nullify content_full at Skeleton level (decay_level >= 2).
-
-        Sacred write: executed immediately, caller blocks until committed.
-        Reduces storage footprint for long-lived unused sessions once
-        their anchor descends to Skeleton dissolution level.
-        """
-        await self._db.db.execute(
-            "UPDATE sessions SET content_full = NULL WHERE session_id = ?",
-            (session_id,),
-        )
-        await self._db.db.commit()
 
     # ------------------------------------------------------------------
     # Flush / sync

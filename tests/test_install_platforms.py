@@ -35,6 +35,18 @@ def test_dependencies_have_the_upper_bounds_we_need():
     assert project["requires-python"] == ">=3.12,<3.15"
 
 
+def test_intel_macs_get_the_last_sentencepiece_with_wheels():
+    from packaging.requirements import Requirement
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    found = [r for r in map(Requirement, project["dependencies"]) if r.name == "sentencepiece"]
+    for machine, platform, newest in (("x86_64", "darwin", "0.2.2"), ("arm64", "darwin", "0.2.3"),
+                                      ("AMD64", "win32", "0.2.3"), ("x86_64", "linux", "0.2.3")):
+        where = {"sys_platform": platform, "platform_machine": machine}
+        [r] = [r for r in found if r.marker.evaluate(where)]
+        assert [v for v in ("0.2.0", "0.2.1", "0.2.2", "0.2.3", "0.3.0") if v in r.specifier][-1] == newest
+        assert "0.2.0" not in r.specifier  # no wheels for Python 3.13 and newer
+
+
 def test_installed_tokenizers_has_what_the_engines_call():
     from tokenizers import Tokenizer
     for name in ("enable_truncation", "encode", "encode_batch"):

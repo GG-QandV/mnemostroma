@@ -595,58 +595,6 @@ async def test_content_full_survives_consolidation_flush():
 
 
 @pytest.mark.asyncio
-async def test_content_full_nulled_on_skeleton_dissolution():
-    """
-    ✅ TEST-3: content_full обнуляется при dissolution Skeleton level
-
-    Проверяем что when decay_level >= 2, content_full явно обнуляется
-    для экономии storage при долгоживущих неиспользуемых сессиях.
-    """
-    import aiosqlite
-    import tempfile
-
-    session_id = "test_dissolution_skeleton"
-    content = "Content for dissolution test"
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "test.db"
-        db = await aiosqlite.connect(str(db_path))
-
-        await db.execute("""
-            CREATE TABLE IF NOT EXISTS sessions (
-                session_id TEXT PRIMARY KEY,
-                brief TEXT,
-                content_full TEXT
-            )
-        """)
-
-        # Создаём сессию с контентом
-        await db.execute(
-            "INSERT INTO sessions VALUES (?, ?, ?)",
-            (session_id, "Test brief", content)
-        )
-        await db.commit()
-
-        # Эмулируем null_content_full() вызов
-        await db.execute(
-            "UPDATE sessions SET content_full = NULL WHERE session_id = ?",
-            (session_id,)
-        )
-        await db.commit()
-
-        # Проверяем что контент обнулен
-        cursor = await db.execute(
-            "SELECT content_full FROM sessions WHERE session_id = ?",
-            (session_id,)
-        )
-        row = await cursor.fetchone()
-        await db.close()
-
-        assert row[0] is None, f"content_full должен быть NULL, но: {row[0]}"
-        logger.info("✅ TEST-3 PASSED: content_full обнулен при dissolution")
-
-
-@pytest.mark.asyncio
 async def test_ctx_full_returns_content():
     """
     ✅ TEST-4: ctx_full() возвращает content_full из БД
@@ -708,7 +656,6 @@ def test_instructions_how_to_run():
     2. Только новые acceptance tests:
        pytest tests/test_content_save_bug.py::test_content_full_saved_on_new_session -v
        pytest tests/test_content_save_bug.py::test_content_full_survives_consolidation_flush -v
-       pytest tests/test_content_save_bug.py::test_content_full_nulled_on_skeleton_dissolution -v
        pytest tests/test_content_save_bug.py::test_ctx_full_returns_content -v
        pytest tests/test_content_save_bug.py::test_ctx_full_truncation_at_max_chars -v
 

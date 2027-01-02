@@ -9,6 +9,7 @@ Lazy-loading wrappers for ONNX INT8 models. No torch, no transformers.
 
 ## Components
 - `onnx_engine.py`: Core ONNX Runtime inference wrapper.
+- `embedder_tokenizer.py`: Tokenizer of the embedder: `sentencepiece`, or `tokenizers` where it is missing.
 - `engine_pool.py`: Shared model pool (singleton per process).
 - `hybrid_ner.py`: HybridNER — ONNX NER + rule-based fallback.
 - `ner_observer.py`: NER adapter for the observer pipeline.

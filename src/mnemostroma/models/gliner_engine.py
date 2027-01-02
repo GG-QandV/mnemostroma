@@ -124,6 +124,9 @@ class GLiNEREngine:
         # 0 = let ORT choose, which is what upstream runs. Capping the threads changes
         # how INT8 kernels partition and accumulate: measured max |delta logits| 2.29
         # against upstream at 1/1, 2/2 and 4/8 alike, and 0.0 at the default.
+        # The daemon caps them at resources.onnx_intra_threads (2): on 32 labelled texts
+        # the entities are no worse (101 right of 146 against 97 of 140), 2 and 4 threads
+        # give the same ones, a run takes 1.1 s instead of 1.7 and a fifth of the CPU time.
         if threads:
             opts.inter_op_num_threads = threads
         if intra_threads:

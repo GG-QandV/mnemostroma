@@ -119,17 +119,6 @@ async def test_upsert_with_none_content_keeps_old_text(store):
     assert rows[0][0] == "bravo kept"  # brief loader excludes it; check the column
 
 
-async def test_null_content_full_drops_content_keeps_brief(store):
-    dm, persistence = store
-    await put(persistence, brief("s1", text="alpha summary", content_full="bravo body"))
-    await persistence.null_content_full("s1")
-    assert await word_ids(persistence, "bravo") == []
-    assert await word_ids(persistence, "alpha") == ["s1"]
-    rows = await dm.db.execute_fetchall(
-        "SELECT content_full FROM sessions WHERE session_id = 's1'")
-    assert rows[0][0] is None
-
-
 async def test_delete_session_removes_words(store):
     dm, persistence = store
     await put(persistence, brief("s1", text="alpha summary"))

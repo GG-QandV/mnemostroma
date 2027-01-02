@@ -8,9 +8,9 @@ from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
-from tokenizers import Tokenizer
 
 from . import footprint
+from .embedder_tokenizer import load_tokenizer
 
 logger = logging.getLogger(__name__)
 
@@ -20,13 +20,12 @@ _POOLING_MODES = ("mean", "cls")
 class ONNXEmbeddingEngine:
     """Local ONNX embedding engine.
     
-    Memory footprint (GTE-multilingual-base INT8):
-        ONNX session: ~640 MB (INT8 weights + float32 compute buffers)
-        Tokenizer:    ~290 MB (sentencepiece vocab in memory)
-        Total:        ~930 MB per unique model
+    Memory footprint (multilingual-e5-small INT8):
+        ONNX session: ~130 MB
+        Tokenizer:    ~60 MB with sentencepiece, ~280 MB without (embedder_tokenizer.py)
     
     Thread safety:
-        tokenizer: safe (Rust impl, releases GIL)
+        tokenizer: safe, both libraries only read the vocabulary
         session.run: safe with controlled thread count
     """
     
@@ -75,7 +74,7 @@ class ONNXEmbeddingEngine:
         t_session = time.monotonic()
         
         # Tokenizer
-        self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        self.tokenizer = load_tokenizer(tokenizer_path)
         
         t_done = time.monotonic()
         

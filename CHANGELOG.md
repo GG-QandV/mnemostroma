@@ -1,6 +1,7 @@
-## Unreleased
+## 2.7.0 — 2027-01-02
 
-opencode is recorded from its own history; the HTTPS interception on port 8764 is gone. See
+Conversations of opencode and Claude Code are recorded, full texts are kept for good, the search finds older notes, and
+the daemon takes about half the memory. The HTTPS interception on port 8764 is gone. See
 [UPGRADE.md](UPGRADE.md).
 
 ### Added
@@ -12,12 +13,16 @@ opencode is recorded from its own history; the HTTPS interception on port 8764 i
 ### Changed
 - The proxy no longer adds memory to Claude's requests. `proxy.inject_memory` brings it back for clients that use `ANTHROPIC_BASE_URL`.
 - The proxy keeps running when the daemon stops, and its `/health` answers 200 without the daemon.
+- The tokenizer of the embedder is `sentencepiece`, the library its vocabulary was made for: 59 MB instead of 283 MB. New dependency, with ready packages for Linux, Windows and macOS. Where it is missing, the old tokenizer is used. Stored vectors stay valid.
+- The recognition of names, technologies and dates uses `resources.onnx_intra_threads` (2) instead of every core: a third faster and a fifth of the CPU time.
+- On Linux the daemon gives the memory of a model run back to the system at once. With the new tokenizer, the models under load take 650 MB at most instead of 1200 MB.
 
 ### Removed
 - `mnemo` no longer switches to another provider when Anthropic is unreachable.
 - The HTTPS interception on port 8764, its client registry (`mitm_proxy` in the config) and its certificate generation. Remove a global `HTTPS_PROXY=http://127.0.0.1:8764`. `mnemostroma setup` replaces an old `mnemo-opencode`. The old certificate is not removed.
 
 ### Fixed
+- The full text of a note was erased after 30 days without use, even of a principle; its description, tags and exact values remained. Full texts are kept for good now. On a copy of a real memory the search put the right note in the first five in 94% of cases with the texts and in 49% without them. Texts erased before do not come back; the database grows faster.
 - The health checks asked a memory tool whether the daemon is alive: a broken tool looked like a dead daemon, and about 8000 such calls a day made two thirds of the log. They ask the daemon itself now.
 - Warnings about conflicts, open questions and changed values were collected on every message, but no agent has been able to read them since April. They are no longer made. What is stored and what `ctx_precision` returns has not changed.
 - `<deadlines>` showed the id of a note instead of its text.

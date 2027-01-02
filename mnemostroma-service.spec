@@ -58,6 +58,8 @@ a = Analysis(
         "onnxruntime",
         "onnxruntime.capi",
         "onnxruntime.capi._pybind_state",
+        # imported inside a function
+        "sentencepiece",
         # tokenizers (Rust extension — needs explicit listing)
         "tokenizers",
         "tokenizers.implementations",

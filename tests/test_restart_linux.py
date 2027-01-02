@@ -275,6 +275,8 @@ class TestCmdOnPollLoop:
              patch.object(cmd_mod, "_find_mnemo_processes", return_value=[]), \
              patch.object(cmd_mod, "_cmd_cleanup", return_value=False), \
              patch.object(cmd_mod, "_check_environment_ready"), \
+             patch.object(cmd_mod, "_systemd_units", return_value=[]), \
+             patch.object(cmd_mod.autostart, "installed", return_value=False), \
              patch.object(cmd_mod, "_BANNER", ""), \
              patch("subprocess.Popen", return_value=proc), \
              patch("time.sleep", side_effect=fake_sleep), \
@@ -323,6 +325,8 @@ class TestCmdOnPollLoop:
              patch.object(cmd_mod, "_find_mnemo_processes", return_value=[]), \
              patch.object(cmd_mod, "_cmd_cleanup", return_value=False), \
              patch.object(cmd_mod, "_check_environment_ready"), \
+             patch.object(cmd_mod, "_systemd_units", return_value=[]), \
+             patch.object(cmd_mod.autostart, "installed", return_value=False), \
              patch.object(cmd_mod, "_BANNER", ""), \
              patch("subprocess.Popen", return_value=proc), \
              patch.object(cmd_mod._time, "sleep", side_effect=fake_sleep), \
@@ -347,6 +351,8 @@ class TestCmdOnPollLoop:
              patch.object(cmd_mod, "_find_mnemo_processes", return_value=[]), \
              patch.object(cmd_mod, "_cmd_cleanup", return_value=False), \
              patch.object(cmd_mod, "_check_environment_ready"), \
+             patch.object(cmd_mod, "_systemd_units", return_value=[]), \
+             patch.object(cmd_mod.autostart, "installed", return_value=False), \
              patch.object(cmd_mod, "_BANNER", ""), \
              patch("subprocess.Popen", return_value=proc), \
              patch.object(cmd_mod._time, "sleep"), \
@@ -374,6 +380,8 @@ class TestCmdOnPollLoop:
              patch.object(cmd_mod, "_find_mnemo_processes", return_value=[]), \
              patch.object(cmd_mod, "_cmd_cleanup", return_value=False), \
              patch.object(cmd_mod, "_check_environment_ready"), \
+             patch.object(cmd_mod, "_systemd_units", return_value=[]), \
+             patch.object(cmd_mod.autostart, "installed", return_value=False), \
              patch.object(cmd_mod, "_BANNER", ""), \
              patch("subprocess.Popen", return_value=proc), \
              patch.object(cmd_mod._time, "sleep"), \

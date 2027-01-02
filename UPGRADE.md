@@ -1,4 +1,14 @@
-## After v2.6.14 (not released yet)
+## v2.7.0
+
+### Full texts are kept, the database grows faster
+
+The text of a note used to be erased after 30 days without use. Now it stays. Texts erased before do not come back. At
+60–100 exchanges a day expect roughly half a gigabyte a year, and the same again for each of the two daily copies.
+
+### A new dependency
+
+`sentencepiece` comes with the update. Where it cannot be installed, Mnemostroma uses the old tokenizer, which takes about
+220 MB more.
 
 ### Nothing listens on port 8764 any more
 
@@ -143,8 +153,8 @@ Back up first, then update the package and the service files:
 ```bash
 mnemostroma tunnel stop
 mnemostroma off
-cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.6.14
-~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.6.14"
+cp -a ~/.mnemostroma/mnemostroma.db ~/.mnemostroma/mnemostroma.db.bak-2.7.0
+~/.mnemostroma/venv/bin/pip install -U "mnemostroma @ git+https://github.com/GG-QandV/mnemostroma.git@v2.7.0"
 mnemostroma service install     # keeps a .bak of unit files that differ
 mnemostroma db-dump-time 24     # one copy of the database a day
 mnemostroma on

@@ -8,6 +8,9 @@ from unittest.mock import MagicMock, AsyncMock, patch
 from mnemostroma.subconscious.anchor import Anchor
 from mnemostroma.subconscious.anchor_index import AnchorIndex
 from mnemostroma.memory.consolidation import ConsolidationWorker, _DECAY_FACTS_LIMIT
+from mnemostroma.memory.session_index import SessionBrief
+from mnemostroma.storage.persistence import PersistenceLayer
+from mnemostroma.storage.sqlite import DatabaseManager, init_db
 from mnemostroma.subconscious.dreamer import Dreamer
 
 
@@ -154,6 +157,31 @@ async def test_anchor_decay_full_progression():
 
     assert len(anchor.key_facts) == 0  # bedrock: no facts
     assert anchor.brief == "brief text"  # brief preserved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("importance", ["background", "important", "principle"])
+async def test_anchor_decay_keeps_full_text(tmp_path, importance):
+    """Down to bedrock the text stays on disk and is found by its words."""
+    anchor = _make_anchor(days_inactive=400)
+    ctx = _make_ctx([anchor])
+    db = await init_db(tmp_path / "m.db", ctx.config)
+    try:
+        manager = DatabaseManager(db, ctx.config)
+        ctx.persistence = PersistenceLayer(manager)
+        await manager._flush_batch([SessionBrief(
+            session_id="a1", brief="brief text", tags=[], importance=importance, score=0.5,
+            resolution=1.0, created_at=anchor.created_at, content_full="the reason was a pterodactyl",
+        )])
+        worker = ConsolidationWorker(ctx)
+        for _ in range(4):
+            await worker._run_anchor_decay(time.time())
+
+        assert anchor.decay_level == 3
+        assert await ctx.persistence.get_session_texts(["a1"], 100) == {"a1": "the reason was a pterodactyl"}
+        assert [hit[0] for hit in await ctx.persistence.search_session_words("pterodactyl", 5)] == ["a1"]
+    finally:
+        await db.close()
 
 
 @pytest.mark.asyncio
