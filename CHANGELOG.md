@@ -1,3 +1,8 @@
+## Unreleased
+
+### Fixed
+- The proxy on port 8767 and the direct line could drop the end of an answer when a program had closed its side of the connection first. Claude Code's recorded connections through the proxy were not affected. A connection with one side closed now ends after ten minutes of silence.
+
 ## 2.7.1 — 2027-01-02
 
 ### Changed

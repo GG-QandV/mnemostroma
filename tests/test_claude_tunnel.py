@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: FSL-1.1-MIT
 """Port 8767 between a client that trusts our certificate and a stand-in for Anthropic."""
 import asyncio
+import gc
 import gzip
 import json
 import ssl
@@ -8,6 +9,7 @@ import stat
 
 import pytest
 
+from mnemostroma.integration import direct_line
 from mnemostroma.integration.claude_capture import Capture
 from mnemostroma.integration.claude_tunnel import HOST, Delivery, Door
 from mnemostroma.integration.common import IPCToolError
@@ -235,6 +237,45 @@ async def test_other_hosts_pass_closed(world):
     assert await reader.readexactly(11) == b"plain:hello"
     writer.write_eof()
     assert await asyncio.wait_for(reader.read(), 2) == b"" and world.connections == 0
+
+
+async def late(words, pause, over):
+    """A server that speaks only after the other side has closed, then keeps silent."""
+    async def serve(reader, writer):
+        await reader.read(-1)
+        for word in words:
+            await asyncio.sleep(pause)
+            writer.write(word)
+        await over.wait()
+        writer.close()
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+async def test_an_answer_outlives_the_garbage_collector(world):
+    over = asyncio.Event()
+    over.set()
+    server, port = await late([b"answer"], 0.3, over)
+    reader, writer, _ = await world.connect(f"127.0.0.1:{port}")
+    writer.write_eof()
+    await asyncio.sleep(0.05)
+    await asyncio.to_thread(gc.collect)
+    assert await asyncio.wait_for(reader.read(), 2) == b"answer"
+    server.close()
+
+
+async def test_a_closed_side_waits_for_words_but_not_for_silence(world, monkeypatch):
+    monkeypatch.setattr(direct_line, "_QUIET_SEC", 0.4)
+    over = asyncio.Event()
+    server, port = await late([b"word "] * 4, 0.2, over)
+    reader, writer, _ = await world.connect(f"127.0.0.1:{port}")
+    writer.write_eof()
+    assert await asyncio.wait_for(reader.read(), 3) == b"word " * 4
+    writer.close()
+    await asyncio.sleep(0.05)
+    assert not world.door._joined
+    over.set()
+    server.close()
 
 
 async def test_port_443_of_another_host_passes_closed(world, monkeypatch):

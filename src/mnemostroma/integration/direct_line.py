@@ -20,7 +20,7 @@ import socket
 import subprocess
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 
 from mnemostroma.instance_lock import InstanceLock
@@ -32,6 +32,7 @@ _HOME = Path.home() / ".mnemostroma"
 _READ = 64 * 1024
 _LONGEST_HEAD = 16 * 1024
 _CONNECT_SEC = 15
+_QUIET_SEC = 600  # with one side closed: no word from the other for so long, and it is over
 _LOOK_SEC = 0.25
 _PATIENCE_SEC = 6  # a restart takes less, and Claude Code tries again by itself
 _STEADY_SEC = 30  # a proxy that lives shorter has not recovered
@@ -58,12 +59,21 @@ def listening_socket(port: int) -> socket.socket:
     return sock
 
 
+async def until_quiet(ways: Sequence[asyncio.Future], heard: Callable[[], float]) -> None:
+    """Wait for the side that is still open, as long as it is heard. ``heard``: when it last was."""
+    since = time.monotonic()
+    left = {way for way in ways if not way.done()}
+    while left and (rest := max(since, heard()) + _QUIET_SEC - time.monotonic()) > 0:
+        _, left = await asyncio.wait(left, timeout=rest)
+
+
 class Line:
     """Joins connections while it is open; hands them over when it is not."""
 
     def __init__(self, port: int) -> None:
         self._port = port
         self._server: asyncio.Server | None = None
+        self._joined: set[asyncio.Task | None] = set()  # asyncio lets go of a task whose client has closed
 
     @property
     def open(self) -> bool:
@@ -83,6 +93,8 @@ class Line:
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         there: asyncio.StreamWriter | None = None
+        task = asyncio.current_task()
+        self._joined.add(task)
         try:
             async with asyncio.timeout(_CONNECT_SEC):
                 start = await reader.read(_READ)
@@ -113,17 +125,19 @@ class Line:
             for side in (there, writer):
                 if side:
                     side.close()
+            self._joined.discard(task)
 
     async def _join(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
         there_reader: asyncio.StreamReader, there: asyncio.StreamWriter, recorded: bool,
     ) -> None:
         """``recorded``: a connection the proxy would record, so it must not outlast this line."""
-        answered = False
+        answered, heard = False, 0.0
 
         async def out() -> bool:
-            nonlocal answered
+            nonlocal answered, heard
             while data := await reader.read(_READ):
+                heard = time.monotonic()
                 if recorded and answered and not self.open:
                     return False  # a new request: Claude Code repeats it through the proxy
                 answered = False
@@ -133,9 +147,9 @@ class Line:
             return True
 
         async def back() -> bool:
-            nonlocal answered
+            nonlocal answered, heard
             while data := await there_reader.read(_READ):
-                answered = True
+                answered, heard = True, time.monotonic()
                 writer.write(data)
                 await writer.drain()
             writer.write_eof()
@@ -145,7 +159,7 @@ class Line:
         try:
             done, _ = await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
             if all(not way.exception() and way.result() for way in done):
-                await asyncio.wait(ways)
+                await until_quiet(ways, lambda: heard)
         finally:
             for way in ways:
                 way.cancel()

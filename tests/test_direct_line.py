@@ -1,5 +1,6 @@
 """The direct line: Claude Code stays connected while the proxy is down."""
 import asyncio
+import gc
 import subprocess
 import sys
 from pathlib import Path
@@ -223,6 +224,39 @@ async def test_the_other_side_closes_first(line, there):
     reader, writer = await connect(line, "other.example:443")
     assert await asyncio.wait_for(reader.read(-1), 2) == b"done"
     writer.close()
+    server.close()
+
+
+async def test_an_answer_outlives_the_garbage_collector(line, there):
+    reader, writer = await connect(line, f"{HOST}:443", b"first")
+    assert await reader.read(1000) == b"one "
+    writer.write_eof()
+    await asyncio.sleep(0.05)
+    await asyncio.to_thread(gc.collect)
+    there.more.set()
+    assert await asyncio.wait_for(reader.read(-1), 2) == b"two bye"
+
+
+async def test_a_closed_side_waits_for_words_but_not_for_silence(line, there, monkeypatch):
+    monkeypatch.setattr(direct_line, "_QUIET_SEC", 0.4)
+    over = asyncio.Event()
+
+    async def slow(reader, writer):
+        await reader.read(-1)
+        for _ in range(4):
+            await asyncio.sleep(0.2)
+            writer.write(b"word ")
+        await over.wait()
+        writer.close()
+
+    server = await asyncio.start_server(slow, "127.0.0.1", 0)
+    there.port = server.sockets[0].getsockname()[1]
+    reader, writer = await connect(line, f"{HOST}:443", b"first")
+    writer.write_eof()
+    assert await asyncio.wait_for(reader.read(-1), 3) == b"word " * 4
+    await asyncio.sleep(0.05)
+    assert not line._joined
+    over.set()
     server.close()
 
 

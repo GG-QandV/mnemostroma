@@ -14,6 +14,7 @@ import contextlib
 import json
 import logging
 import ssl
+import time
 import zlib
 from collections import deque
 from collections.abc import Callable
@@ -22,6 +23,7 @@ from typing import Any
 from mnemostroma.core.tasks import spawn
 from mnemostroma.integration.claude_capture import Answer, Capture, Record, Turn
 from mnemostroma.integration.common import IPCToolError
+from mnemostroma.integration.direct_line import until_quiet
 from mnemostroma.integration.http1 import Follower
 
 logger = logging.getLogger("mnemostroma.claude_tunnel")
@@ -219,9 +221,12 @@ class Door:
         self._upstream = upstream or (HOST, 443, _verified())
         self._turn = asyncio.Lock()  # requests of one conversation are taken in their order
         self._certificate_refused = False
+        self._joined: set[asyncio.Task | None] = set()  # asyncio lets go of a task whose client has closed
         self.requests = self.unparsed = 0
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        self._joined.add(task)
         try:
             start = await reader.read(_READ)
             while start and len(start) < 8 and b"CONNECT ".startswith(start):
@@ -238,7 +243,10 @@ class Door:
         except (OSError, TimeoutError, asyncio.IncompleteReadError) as e:
             logger.debug("connection ended: %s", type(e).__name__)
         finally:
-            await _close(writer)
+            try:
+                await _close(writer)
+            finally:
+                self._joined.discard(task)
 
     async def _connect(self, start: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         while b"\r\n\r\n" not in start:
@@ -329,15 +337,21 @@ async def _join(
     request: Callable[[bytes], bytes] | None = None, answer: Callable[[bytes], None] | None = None,
 ) -> None:
     """Pass bytes both ways until both sides, or a closed one that cannot say so, are done."""
+    heard = 0.0
+
     async def out() -> None:
+        nonlocal heard
         while data := await reader.read(_READ):
+            heard = time.monotonic()
             there_writer.write(request(data) if request else data)
             await there_writer.drain()
         if there_writer.can_write_eof():
             there_writer.write_eof()
 
     async def back() -> None:
+        nonlocal heard
         while data := await there_reader.read(_READ):
+            heard = time.monotonic()
             writer.write(data)
             if answer:
                 answer(data)
@@ -350,7 +364,7 @@ async def _join(
         done, _ = await asyncio.wait(ways, return_when=asyncio.FIRST_COMPLETED)
         half_open = there_writer.can_write_eof() and writer.can_write_eof()
         if half_open and not any(way.exception() for way in done):
-            await asyncio.wait(ways)
+            await until_quiet(ways, lambda: heard)
     finally:
         for way in ways:
             way.cancel()
